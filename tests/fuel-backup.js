@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Fuel 3.0: what protects the data. Export and import, automatic copies, restore, data that cannot be read,
+/* Fuel: what protects the data. Export and import, automatic copies, restore, data that cannot be read,
  * storage that is full.
  *
  *   node tests/fuel-backup.js [--port=8424]
@@ -26,6 +26,9 @@
  *     share the phone refuses, a share that fails another way: that one offers the download); a sheet that never
  *     answers blocks a second tap for a minute only (review finding code#1);
  *   - Reset's question names everything it erases, the body weight, units and theme included (look#5).
+ *   - a food logged on tomorrow (3.1) is a day like any other: in the export, brought in by an import (and on that
+ *     phone's Tomorrow), in the automatic copy and its row, in the summaries Reset and Restore ask with ("Nov 20 –
+ *     Nov 22"), and back after Restore.
  * Prints one PASS/FAIL line per check and exits 1 if anything failed.
  */
 'use strict';
@@ -51,6 +54,14 @@ async function phoneWith(browser, text) {
   const phone = await newPhone(browser);
   await lib.seedStorage(phone.context, { 'fuel.state.v1': text, 'fuel.theme': 'dark' });
   return phone;
+}
+// A small Fuel with yesterday and today logged, for the checks with a food on tomorrow.
+const plusDays = (key, n) => { const [y, m, d] = key.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
+const TOMORROW = plusDays(TODAY, 1), YESTERDAY = plusDays(TODAY, -1);
+function smallState() {
+  const e = (id, meal, name, kcal) => ({ id, food: null, meal, qty: null, unit: null, amt: '', name, brand: '', kcal, p: 10, c: 20, f: 5, at: fx.meta.now - 7200000 + meal });
+  return { v: 1, app: 'fuel', settings: { units: 'lb', theme: 'dark' }, food: { targets: { kcal: 2000, protein: null, carbs: null, fat: null }, foods: {}, meals: {} },
+    diary: { [YESTERDAY]: [e('y1', 1, 'Pasta', 700)], [TODAY]: [e('t1', 0, 'Porridge', 350), e('t2', 1, 'Sandwich', 480)] }, deleted: { food: {}, foods: {}, meals: {} }, bodyweight: [], moved: null };
 }
 async function download(page, click) {
   const [dl] = await Promise.all([page.waitForEvent('download'), click()]);
@@ -666,6 +677,70 @@ async function download(page, click) {
         need(downloads.length === 0 && (await lastExport()) > 0, 'downloads: ' + downloads.length);
         F.assertClean(p, 'share sheet');
         return await F.text(pg, '#last-export');
+      });
+      await p.close();
+    }
+
+    // ---------------------------------------------------------------- a food on tomorrow
+    {
+      const ahead = (t, fn) => run.step('a food on tomorrow', t, fn);
+      const p = await phoneWith(browser, JSON.stringify(smallState()));
+      const pg = await F.open(p, server);
+      let file = null, held = null;
+      const nb = (t) => String(t).replace(/\u00a0/g, ' ');
+      await ahead('logged on Tomorrow, it is in Export JSON; an import into an empty Fuel brings it, onto that phone\'s Tomorrow', async () => {
+        await F.gotoTomorrow(pg);
+        await F.quickAdd(pg, 1, 'Planned lunch', 600, 30, 60, 20);
+        held = await F.stored(pg);
+        need((held.diary[TOMORROW] || []).length === 1 && held.diary[TOMORROW][0].name === 'Planned lunch', 'tomorrow holds ' + JSON.stringify(held.diary[TOMORROW]));
+        await lib.openTab(pg, 'settings');
+        const dl = await download(pg, () => pg.click('.backup-btns [data-action="export"]'));
+        same(JSON.parse(dl.text).diary, held.diary, 'the diary in the file');
+        file = tmp.file('tomorrow-' + dl.name, dl.text);
+        const other = await newPhone(browser);
+        try {
+          const p2 = await F.open(other, server);
+          await F.chooseFile(p2, '[data-action="fuel-file"]', file);
+          await F.toast(p2, /Brought in/);
+          const q = p2.dialogs[0] || '';
+          need(q.includes('It holds 3 days, 4 entries'), 'the question reads ' + q.replace(/\n/g, ' | '));
+          same((await F.stored(p2)).diary, held.diary, 'the diary on the other phone');
+          await F.gotoTomorrow(p2);
+          const day = await F.readDay(p2);
+          need(day.date === TOMORROW && day.entries === 1 && day.kcal === '600', 'the other phone\'s Tomorrow reads ' + JSON.stringify(day).slice(0, 160));
+          F.assertClean(other, 'import with tomorrow');
+          return dl.name + ' holds ' + TOMORROW + '; the other phone shows it on Tomorrow';
+        } finally { await other.close(); }
+      });
+      await ahead('the automatic copy and its row in Settings run to tomorrow; Reset asks with "(Nov 20 – Nov 22)", and Restore brings tomorrow back', async () => {
+        if (!held) throw new Error('nothing was logged on tomorrow');
+        await F.hide(pg);
+        const c = await F.copy(pg, 'day-' + TODAY, (x) => /Planned lunch/.test(x.text));
+        need(c && c.days === 3 && c.entries === 4 && c.first === YESTERDAY && c.last === TOMORROW, 'the copy\'s summary: ' + JSON.stringify(c && { days: c.days, entries: c.entries, first: c.first, last: c.last }));
+        await F.show(pg);
+        await lib.openTab(pg, 'food');
+        await lib.openTab(pg, 'settings');
+        await pg.waitForFunction(() => { const x = document.querySelector('#safety-copies'); return x && /3 food days/.test(x.textContent); }, null, { timeout: 5000 });
+        const row = nb(await F.text(pg, '#safety-copies .copy-row'));
+        need(row.includes('3 food days · Nov 20 – Nov 22 · 4 entries'), 'the row reads ' + row);
+        const asked = pg.dialogs.length;
+        await pg.click('[data-action="reset"]');
+        await F.toast(pg, /Reset/);
+        const reset = nb(pg.dialogs[asked] || '');
+        need(reset.includes('This phone now: 3 food days (Nov 20 – Nov 22), 4 entries.'), 'Reset asked ' + reset.replace(/\n/g, ' | '));
+        need(Object.keys((await F.stored(pg)).diary).length === 0, 'Reset left days behind');
+        await pg.waitForSelector('#safety-copies [data-action="restore-copy"][data-id="before-reset"]');
+        const n = pg.dialogs.length;
+        await pg.click('#safety-copies [data-action="restore-copy"][data-id="before-reset"]');
+        await F.toast(pg, /Copy restored/);
+        const restore = nb(pg.dialogs[n] || '');
+        need(restore.includes('The copy: 3 food days (Nov 20 – Nov 22), 4 entries.'), 'Restore asked ' + restore.replace(/\n/g, ' | '));
+        same((await F.stored(pg)).diary, held.diary, 'the diary after Restore');
+        await F.gotoTomorrow(pg);
+        const day = await F.readDay(pg);
+        need(day.entries === 1 && day.kcal === '600', 'Tomorrow after Restore reads ' + JSON.stringify(day).slice(0, 160));
+        F.assertClean(p, 'a food on tomorrow');
+        return row;
       });
       await p.close();
     }

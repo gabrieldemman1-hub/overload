@@ -32,6 +32,14 @@
  *
  * One context is one "installed app": on an iPhone every Home Screen app has its own storage, so a test of
  * two apps that must not see each other's localStorage uses two contexts (two newPhone calls).
+ *
+ * Releases: no test assumes which release the tree is. It reads it, and derives the rest:
+ *   const R = lib.treeRelease(TREE);                                // VERSION in overload.js ('fuel': fuel/fuel.js)
+ *   const caches = lib.treeCaches(TREE);                            // { overload: CACHE of sw.js, fuel: of fuel/sw.js }
+ *   const next = lib.nextRelease(TREE);                             // a copy bumped to lib.releaseAfter(R) by sh bump.sh
+ *   lib.cacheNumber(caches.overload) > lib.cacheNumber(v28Cache);   // "above v2.8's cache", not one exact name
+ *   const r30 = lib.gitTree(lib.COMMITS['3.0']);                    // 3.0 as published, from git (a check about 3.0 itself)
+ *   const pub = lib.latestPublishedBefore(R);                       // { v, commit }: the release a phone holds before R (COMMITS + origin/main)
  */
 'use strict';
 
@@ -146,6 +154,73 @@ function startSite(port) {
 // Releases made in throw-away copies of a tree (the repo itself is never bumped). Removed when the process ends.
 const releaseTemp = [];
 process.on('exit', () => releaseTemp.forEach((d) => { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) { /* leave it */ } }));
+
+// ---------------------------------------------------------------------------
+// Releases: what a tree says it is. A test never assumes the tree's release: it reads it here and derives the rest
+// (the next release, a stale copy, a cache above another) from it.
+// ---------------------------------------------------------------------------
+/** Published commits of earlier releases, for git archive (gitTree): v2.8, the last before the split, and 3.0 as published. */
+const COMMITS = { '2.8': '3b17963', '3.0': '699a1a3' };
+/**
+ * The release a tree says it is: VERSION in its main script (overload.js; app.js up to v2.8), or, with app 'fuel',
+ * in fuel/fuel.js. bump.sh sets both to the same number. dir: default the repo (REPO). Throws when there is none.
+ */
+function treeRelease(dir, app) {
+  dir = dir || REPO;
+  const files = app === 'fuel' ? ['fuel/fuel.js'] : ['overload.js', 'app.js'];
+  for (const f of files) {
+    const p = path.join(dir, f);
+    if (!fs.existsSync(p)) continue;
+    const m = /const VERSION = '([^']*)'/.exec(fs.readFileSync(p, 'utf8'));
+    if (m) return m[1];
+  }
+  throw new Error('treeRelease: no line  const VERSION = \'...\'  in ' + files.join(' or ') + ' of ' + dir);
+}
+/** The offline cache names of a tree: { overload: CACHE in sw.js, fuel: CACHE in fuel/sw.js, or null without that worker }. */
+function treeCaches(dir) {
+  dir = dir || REPO;
+  const of = (sub) => (fs.existsSync(path.join(dir, sub, 'sw.js')) ? workerOf(dir, sub).cache || null : null);
+  return { overload: of(''), fuel: of('fuel/') };
+}
+/** The number of a cache name: 'overload-v25' -> 25, 'fuel-v2' -> 2 (NaN without one). */
+const cacheNumber = (name) => { const m = /-v(\d+)$/.exec(String(name || '')); return m ? Number(m[1]) : NaN; };
+/** Two release numbers compared number by number, as bump.sh and the start-up rescue do (3.10 after 3.9): <0, 0 or >0. */
+function compareReleases(a, b) {
+  const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
+  return (x[0] - y[0]) || (x[1] - y[1]);
+}
+/** The release k steps (default 1) after v under the same first number: releaseAfter('3.1') is '3.2', releaseAfter('3.9') '3.10'. */
+function releaseAfter(v, k) {
+  const m = /^(\d+)\.(\d+)$/.exec(String(v));
+  if (!m) throw new Error('releaseAfter: ' + JSON.stringify(v) + ' is not a release number');
+  const n = Number(m[2]) + (k == null ? 1 : k);
+  if (!(n >= 0)) throw new Error('releaseAfter: no release ' + k + ' steps from ' + v);
+  return m[1] + '.' + n;
+}
+/** A commit's files from the repo's git (git archive), in a temporary folder removed when the process ends: e.g. gitTree(COMMITS['3.0']). */
+function gitTree(rev) {
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'overload-git-')); releaseTemp.push(dir);
+  require('child_process').execSync('git -C ' + JSON.stringify(REPO) + ' archive ' + rev + ' | tar -x -C ' + JSON.stringify(dir), { stdio: ['ignore', 'ignore', 'pipe'] });
+  if (!fs.readdirSync(dir).length) throw new Error('gitTree: nothing extracted from ' + rev);
+  return dir;
+}
+/**
+ * Every published release older than R, oldest first, as { v, commit }: the fixed COMMITS above, plus the tip of the
+ * local origin/main when its release is below R and not listed yet (read from git as it is: no fetch here, bump.sh
+ * --check fetches). So the release last published counts before anyone adds it to COMMITS: on a 3.2 tree, with 3.1 on
+ * main, the list ends with 3.1. latestPublishedBefore(R) is its last entry (null when there is none).
+ */
+function publishedBefore(R) {
+  const list = Object.entries(COMMITS).map(([v, commit]) => ({ v, commit }));
+  try {
+    const run = (cmd) => require('child_process').execSync(cmd, { stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+    const commit = run('git -C ' + JSON.stringify(REPO) + ' rev-parse --verify --quiet "origin/main^{commit}"').trim();
+    const m = /const VERSION = '([^']*)'/.exec(run('git -C ' + JSON.stringify(REPO) + ' show ' + commit + ':overload.js'));
+    if (m && /^\d+\.\d+$/.test(m[1]) && !list.some((e) => e.v === m[1])) list.push({ v: m[1], commit: commit.slice(0, 12) });
+  } catch (e) { /* no origin/main here (a copy without it): the fixed list alone */ }
+  return list.filter((e) => compareReleases(e.v, R) < 0).sort((a, b) => compareReleases(a.v, b.v));
+}
+const latestPublishedBefore = (R) => { const l = publishedBefore(R); return l.length ? l[l.length - 1] : null; };
 const TREE_SKIP = new Set(['.git', '.github', 'tests', 'dev', 'node_modules', 'tools', 'connector', 'lab']);
 /** A temporary copy of what the site serves from a tree (no .git, tests, dev, tools, connector, lab). */
 function copyTree(from) {
@@ -177,10 +252,15 @@ function markRelease(dir, v) {
   }
   return dir;
 }
-/** A copy of `from` made into release v with sh bump.sh, the way releases are made. */
+/**
+ * A copy of `from` made into release v with sh bump.sh, the way releases are made. Without v: the release after the
+ * one `from` says (releaseAfter(treeRelease(from))); treeRelease(dir) tells what it took. bump.sh never fetches here
+ * (the copy has no .git, and BUMP_NO_FETCH=1 is set).
+ */
 function nextRelease(from, v) {
+  if (v == null) v = releaseAfter(treeRelease(from));
   const dir = copyTree(from);
-  try { require('child_process').execSync('sh bump.sh ' + v, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { throw new Error('bump.sh ' + v + ' failed in a copy: ' + String(e.stderr || e.message).trim()); }
+  try { require('child_process').execSync('sh bump.sh ' + v, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env: Object.assign({}, process.env, { BUMP_NO_FETCH: '1' }) }); } catch (e) { throw new Error('bump.sh ' + v + ' failed in a copy: ' + String(e.stderr || e.message).trim()); }
   return dir;
 }
 /** What a worker file of a tree says about itself: { cache, assets }. sub: '' (sw.js) or 'fuel/'. */
@@ -506,5 +586,6 @@ function dayKey(ms, tz) {
 module.exports = {
   REPO, FIXTURES, LOCAL, STATE_KEY, SEED_MARK, DEFAULT_TZ, PHONE, TYPES, SEALED_ARGS,
   sleep, startServer, startSite, until, cachesOf, cacheText, topLine, copyTree, versionedFiles, markKey, markRelease, nextRelease, workerOf, launch, newPhone, watchWorkers, coldPage, seedStorage, seedV28, readStorage, readStorageText,
+  COMMITS, treeRelease, treeCaches, cacheNumber, compareReleases, releaseAfter, gitTree, publishedBefore, latestPublishedBefore,
   openApp, openTab, tabNames, shot, loadFixture, dayKey, chromium
 };

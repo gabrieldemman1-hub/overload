@@ -1,17 +1,19 @@
 #!/usr/bin/env node
-/* Overload 3.0: the start-up rescue in index.html, and the reload after an update.
+/* Overload (the tree's release, 3.0 on): the start-up rescue in index.html, and the reload after an update.
  *
  *   node tests/train-rescue.js [--port=8406]
  *
+ * The tree's release (REL below: VERSION in overload.js) and cache names (sw.js, fuel/sw.js) are read from the
+ * tree by T.release(); every other number is placed from them. At 3.1, NEXT is 3.2 and NEXT2 3.3.
  * The rescue runs when the page arrived but overload.js did not. The test serves the repo's own page as "the next
- * release" (every ?v=3.0 turned into ?v=3.1, and a second stylesheet added), lets overload.js?v=3.1 fail, and puts
- * stored copies into Cache Storage by hand, as the service worker would have left them:
- *   - an older release with the same first number (3.0 for the 3.1 page) is started from the stored copies,
- *     every script and every stylesheet;
+ * release" (every ?v=REL turned into ?v=NEXT, and a second stylesheet added), lets overload.js?v=NEXT fail, and
+ * puts stored copies into Cache Storage by hand, as the service worker would have left them:
+ *   - an older release with the same first number (the tree's own REL for the NEXT page, in the tree's cache) is
+ *     started from the stored copies, every script and every stylesheet;
  *   - of two older releases the newer one is used;
- *   - a release with another first number (2.8) is never used; nor a newer one; nor copies in a cache that is
- *     not this app's (fuel-…); nor a stored fuel/overload.js, which is another app's file. The page then says
- *     "Overload did not finish starting" and that what was logged is still on the phone.
+ *   - a release with another first number (2.8 for a 3.x tree) is never used; nor a newer one; nor copies in a
+ *     cache that is not this app's (Fuel's, fuel-…); nor a stored fuel/overload.js, which is another app's file.
+ *     The page then says "Overload did not finish starting" and that what was logged is still on the phone.
  * Stylesheets that are slow to arrive (two of them): after 8 s the page stops waiting for them, the app
  * starts, and they apply when they arrive.
  * The reload after an update (a new service worker taking over): held back while a sheet is open, with the
@@ -34,11 +36,18 @@ const fx = lib.loadFixture('v28-state-small');
 const HTML = fs.readFileSync(path.join(lib.REPO, 'index.html'), 'utf8');
 const APP = fs.readFileSync(path.join(lib.REPO, 'overload.js'), 'utf8');
 const EXTRA_CSS = 'body { --rescue-test: 1; }';
+// The releases, from the tree. The rescue tells offline copies apart by their prefix (overload-…) and the release
+// in their "installed" entry; the cache numbers are placed below and above the tree's as a phone would have them.
+const R = T.release();
+const REL = R.version, NEXT = R.plus(1), NEXT2 = R.plus(2);
+const OTHER_MAJOR = (R.major - 1) + '.8';   // a release with another first number: 2.8 for a 3.x tree
+const cacheAt = (n) => 'overload-v' + (R.cacheNo + n);   // cacheAt(0) is the tree's own (CACHE in sw.js)
 
 // The page of a later release: the repo's page with another release number and one more stylesheet.
 function pageOf(v) {
-  if (!HTML.includes('?v=3.0')) throw new Error('index.html is not at ?v=3.0: this test needs updating');
-  return HTML.split('?v=3.0').join('?v=' + v).replace('</head>', '  <link rel="stylesheet" href="./extra.css?v=' + v + '">\n</head>');
+  const at = [...HTML.matchAll(/\?v=([^"'&#\s]*)/g)].map((m) => m[1]);
+  if (!at.length || at.some((x) => x !== REL)) throw new Error('index.html is not all at ?v=' + REL + ' (the tree\'s release): ' + [...new Set(at)].join(', '));
+  return HTML.split('?v=' + REL).join('?v=' + v).replace('</head>', '  <link rel="stylesheet" href="./extra.css?v=' + v + '">\n</head>');
 }
 // The files a page asks for (scripts and stylesheets), as paths without the release.
 const FILES = [...pageOf('9.9').matchAll(/(?:src|href)="\.\/([^"?]+)\?v=9\.9"/g)].map((m) => m[1]);
@@ -86,39 +95,42 @@ async function rescues(browser, server) {
   });
 
   await run.step(name, 'an older release with the same first number is started from the stored copies, every script and stylesheet', async () => {
-    const p = await phone(browser, '3.1', true), page = await p.context.newPage();
+    const p = await phone(browser, NEXT, true), page = await p.context.newPage();
     try {
-      await store(page, base, release(base, 'overload-v24', '3.0'));
+      await store(page, base, release(base, cacheAt(0), REL));
       await page.goto(base + '/index.html', { waitUntil: 'load' });
       await page.waitForFunction(() => !!window.__overload, null, { timeout: 15000 });
       const got = await page.evaluate(() => ({ scripts: document.querySelectorAll('script[src^="blob:"]').length, sheets: document.querySelectorAll('link[rel="stylesheet"][href^="blob:"]').length, note: !!document.getElementById('boot-note'), workouts: window.__overload.state.workouts.length }));
       same(got.scripts, FILES.filter((f) => /\.js$/.test(f)).length, 'scripts started from stored copies');
       same(got.sheets, FILES.filter((f) => /\.css$/.test(f)).length, 'stylesheets added from stored copies');
       need(!got.note && got.workouts === fx.state.workouts.length, 'the app did not draw the saved data');
-      need((await versionShown(page)) === 'Overload · v3.0', 'the app that started is not 3.0');
+      const shown = await versionShown(page);
+      need(shown === 'Overload · v' + REL, 'the app that started is not ' + REL + ': ' + shown);
       // connector.js of the release whose overload.js failed finds no app to plug into and stops: that one error is expected.
       const errors = p.pageErrors.filter((e) => !/Cannot read properties of undefined \(reading 'lib'\)/.test(e));
       need(errors.length === 0, 'page errors: ' + errors.join(' | ').slice(0, 300));
-      return got.scripts + ' scripts and ' + got.sheets + ' stylesheets from the stored 3.0';
+      return got.scripts + ' scripts and ' + got.sheets + ' stylesheets from the stored ' + REL + ' (' + cacheAt(0) + ') for the ' + NEXT + ' page';
     } finally { await p.close(); }
   });
 
   await run.step(name, 'of two older releases the newer one is used', async () => {
-    const p = await phone(browser, '3.2', true), page = await p.context.newPage();
+    const mark = "const VERSION = '" + REL + "'", app = APP.replace(mark, "const VERSION = '" + NEXT + "'");
+    need(APP.split(mark).length === 2, 'overload.js does not hold ' + mark + ' once');
+    const p = await phone(browser, NEXT2, true), page = await p.context.newPage();
     try {
-      await store(page, base, release(base, 'overload-v24', '3.0').concat(release(base, 'overload-v25', '3.1', APP.replace("const VERSION = '3.0'", "const VERSION = '3.1'"))));
+      await store(page, base, release(base, cacheAt(0), REL).concat(release(base, cacheAt(1), NEXT, app)));
       await page.goto(base + '/index.html', { waitUntil: 'load' });
       await page.waitForFunction(() => !!window.__overload, null, { timeout: 15000 });
-      need((await versionShown(page)) === 'Overload · v3.1', 'the app that started reads ' + (await T.text(page, '#app p.version')));
-      return 'the 3.2 page started the stored 3.1';
+      need((await versionShown(page)) === 'Overload · v' + NEXT, 'the app that started reads ' + (await T.text(page, '#app p.version')) + ', expected Overload · v' + NEXT);
+      return 'the ' + NEXT2 + ' page started the stored ' + NEXT + ', not ' + REL;
     } finally { await p.close(); }
   });
 
   const refused = [
-    ['a release with another first number (2.8) is never used', '3.1', (b) => release(b, 'overload-v23', '2.8', 'window.__decoy = true;')],
-    ['a newer release is not used', '3.1', (b) => release(b, 'overload-v26', '3.2', 'window.__decoy = true;')],
-    ['copies in a cache that is not this app\'s are not used', '3.1', (b) => release(b, 'fuel-v1', '3.0', 'window.__decoy = true;')],
-    ['a stored fuel/overload.js is not taken for this app\'s', '3.1', (b) => [{ cache: 'overload-v24', url: b + '/fuel/overload.js?v=3.0', body: 'window.__decoy = true;' }].concat(release(b, 'overload-v24', '3.0').filter((e) => !/\/overload\.js\?/.test(e.url)))]
+    ['a release with another first number (' + OTHER_MAJOR + ') is never used', NEXT, (b) => release(b, cacheAt(-2), OTHER_MAJOR, 'window.__decoy = true;')],
+    ['a newer release is not used', NEXT, (b) => release(b, cacheAt(2), NEXT2, 'window.__decoy = true;')],
+    ['copies in a cache that is not this app\'s are not used', NEXT, (b) => release(b, R.fuelCache, REL, 'window.__decoy = true;')],
+    ['a stored fuel/overload.js is not taken for this app\'s', NEXT, (b) => [{ cache: cacheAt(0), url: b + '/fuel/overload.js?v=' + REL, body: 'window.__decoy = true;' }].concat(release(b, cacheAt(0), REL).filter((e) => !/\/overload\.js\?/.test(e.url)))]
   ];
   for (const [title, v, entries] of refused) {
     await run.step(name, title, async () => {
@@ -134,7 +146,7 @@ async function rescues(browser, server) {
     });
   }
   await run.step(name, 'with nothing saved the note does not speak of logged data', async () => {
-    const p = await phone(browser, '3.1', false), page = await p.context.newPage();
+    const p = await phone(browser, NEXT, false), page = await p.context.newPage();
     try {
       const got = await gaveUp(page, base);
       need(got.note === 'Overload did not finish starting.Close the app and open it again where there is signal or Wi-Fi.', 'the page says: ' + got.note);
@@ -152,7 +164,7 @@ async function slowStart(browser, server) {
   await lib.seedV28(p.context, fx);
   let waiting = 0, release = null;
   const held = new Promise((r) => { release = r; });
-  await p.context.route('**/index.html', (r) => r.fulfill({ contentType: 'text/html', body: pageOf('3.0') }));   // this release, plus one more stylesheet
+  await p.context.route('**/index.html', (r) => r.fulfill({ contentType: 'text/html', body: pageOf(REL) }));   // the tree's release, plus one more stylesheet
   const CSS = FILES.filter((f) => /\.css$/.test(f));   // the page's own stylesheets and the extra one
   await p.context.route('**/*.css*', async (r) => { waiting++; await held; r.continue(); });
   await p.context.route('**/extra.css*', async (r) => { waiting++; await held; r.fulfill({ contentType: 'text/css', body: EXTRA_CSS }); });   // registered last: it answers for extra.css

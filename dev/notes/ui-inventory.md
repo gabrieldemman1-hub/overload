@@ -232,9 +232,9 @@ Pictures: `fresh-dark-10-food-empty`, `-26-food-day(-full)`, `-32-food-yesterday
 | Part | Code | Shows | States | Controls |
 | --- | --- | --- | --- | --- |
 | Title | `food.js:369` | "Food" | | none |
-| Day switcher | `food.js:338-340` | `‹`, a label button ("Today", "Yesterday" or a date), `›` | `›` disabled on today | `food-day` with -1 / 0 / +1; the label goes back to today |
+| Day switcher | `food.js:338-340` | `‹`, a label button ("Today", "Yesterday", "Tomorrow" or a date), `›` | `›` disabled on tomorrow (Fuel 3.1: one day ahead, no further; on today until 3.0) | `food-day` with -1 / 0 / +1; the label goes back to today |
 | Totals card `.f-sum` | `food.js:342-351`, `bar` `324-328`, `macroCell` `329-331` | with a calorie target: big number "1,257", "/ 2,400 kcal", "1,143 left" in green or "N over" in red, an 8 px bar; without: big number, "kcal", a "Set target" button. Then three macro cells (Protein, Carbs, Fat): label, "103 / 190 g", a 5 px bar | bar green, red when over 105% of the target (`food.js:326`); macro bars grey (`.m`) and red when over; no bar fill without a target | "Set target" opens the targets sheet (only shown while no calorie target is set) |
-| Copy the day before | `food.js:363-367` | on an empty day when the day before has entries: one button "Copy yesterday · 3 foods · 488 kcal" | | `food-copy-day` |
+| Copy the day before | `food.js:363-367` | on an empty day when the day before has entries: one button "Copy yesterday · 3 foods · 488 kcal" (on tomorrow "Copy today · …", on an older day its date) | | `food-copy-day` |
 | Meal cards `.f-meal[data-meal]` x4 | `food.js:353-361` | head: Breakfast / Lunch / Dinner / Snacks `h2`, "596 kcal", a `⋯` button (32x32). Rows `.f-row[data-id]`: name (two lines at most), "amount · brand", kcal. Then "+ Add food" (`.btn.subtle.small.block`, 40 px) | empty meal: head and the button only | row tap opens the amount sheet in edit mode; `⋯` opens the meal menu; "+ Add food" opens the add sheet |
 | Tip | `food.js:368` | "Hold a food, then drag it to another meal." tiny, centred, when the day has entries | | |
 | Drag between meals | `food.js:377-482` | hold 300 ms then drag (mouse: just drag). The row dims (`.f-lifted`), a copy follows the finger (`.f-ghost`, red border), the target card gets a red outline (`.f-drop-target`), a red 3 px line shows the drop place (`.f-drop-line`), the page scrolls near the edges (80 px zones, `food.js:416-418`). Toast "Moved to Lunch" | Pictures: `fresh-dark-35-food-dragging`, `-36-food-drag-dropped-toast` | pointer events on `document`; relies on `.f-meal`, `.f-row[data-id]`, `[data-action="food-add"]` |
@@ -244,10 +244,12 @@ Pictures: `fresh-dark-10-food-empty`, `-26-food-day(-full)`, `-32-food-yesterday
 `sheetAdd` `food.js:487-499`, list `renderResults` `food.js:537-576`. Pictures: `fresh-dark-13…16`, `-19`, `-20`,
 `-30`, `rich-dark-11-…`, `rich-dark-12-…`.
 
-- Title "Add to Breakfast" (+ " · Yesterday" or a date for a past day).
+- Title "Add to Breakfast" (+ " · Yesterday", " · Tomorrow" or a date for another day; at midnight the open sheet's
+  title changes with the date, its day does not).
 - `#food-added` (sticky at the top of the sheet): `addedLine` `food.js:520-526`. Empty: a dashed box "Foods you add
   show here." Filled: green box "**Added:** Oats, rolled, dry · Chicken breast, raw" (newest first, two lines at
-  most) and a red "Done" button. Same height in both states on purpose.
+  most; "**Added to yesterday:**", "**Added to tomorrow:**" or a date on another day) and a red "Done" button. Same
+  height in both states on purpose.
 - Search row: a search box "Search foods" and a 44x44 icon button (barcode glyph) that also starts the scanner.
 - Three equal buttons: "Scan barcode", "Quick add", "New food" (`.btn.ghost.small`, 40 px).
 - `#food-results`:
@@ -269,7 +271,7 @@ Pictures: `fresh-dark-10-food-empty`, `-26-food-day(-full)`, `-32-food-yesterday
 `sheetAmount` `food.js:589-611`, preview `renderPreview` `615-622`. Pictures: `fresh-dark-17-food-amount`,
 `-18-…-starred-toast`, `-27-food-edit-entry(-bottom)`.
 
-- Header: "Add food" (+ day) or "Edit"; "‹ Back" (only when it came from the add sheet); a star button
+- Header: "Add food" (+ day: " · Tomorrow", " · Yesterday", a date) or "Edit"; "‹ Back" (only when it came from the add sheet); a star button
   (☆ / ★, amber when on; not shown for an entry whose food is gone); `✕`.
 - Food name (18 px bold), source line (brand · USDA / Open Food Facts / Your food).
 - Amount: a number box (110 px, 20 px bold, centred) and a unit `<select>` (label serving, USDA servings, g, oz,
@@ -288,7 +290,7 @@ Pictures: `fresh-dark-10-food-empty`, `-26-food-day(-full)`, `-32-food-yesterday
 | New food / Edit food | `sheetFoodForm` `food.js:802-826`, submit `827-858` | optional `.banner` message (from a scan), form `#food-form`: Name, Brand, Barcode, heading "Nutrition label", Serving size, Serving weight g (or ml), a hint, Calories per serving, Protein, Carbs, Fat | "Save food"; "Delete this food" for own foods (confirm). Then it goes to the amount sheet. Pictures `fresh-dark-22…23` |
 | Scan barcode | `sheetScan` `food.js:890-897`, camera `898-934`, photo `935-947`, lookup `949-978` | "‹ Back", a 4:3 black video box with a white guide frame, a status line `#scan-status` | status texts: "Starting camera…", "Hold the barcode inside the box.", "Looking up 0123…", "Camera access is off. Allow it in Settings › Safari › Camera, or scan a photo.", "Camera did not start. Scan a photo or type the number.", "Reading the photo…", "No barcode in that photo. …", "Could not read that photo.". Buttons: "Scan a photo" (a `label.btn` for a hidden file input with `capture`), "Type the number" (native `prompt()`, `food.js:1058`). Picture `fresh-dark-25-food-scan-camera-failed` |
 | Daily targets | `sheetTargets` `food.js:1004-1006` | the same four rows and note as the Settings card | "Done". Pictures `fresh-dark-11…12` |
-| Meal menu | `sheetMealMenu` `food.js:723-735` | title = the meal; a list of text rows (`.f-menu`): "Copy yesterday’s Breakfast" (+ count), "Save as a meal", "Copy to today" (past days), "Clear Breakfast" (red text) | empty: "Nothing to copy, save or clear here yet." "Save as a meal" asks the name with `prompt()` (`food.js:738`); "Clear" confirms. Pictures `fresh-dark-28`, `-34` |
+| Meal menu | `sheetMealMenu` `food.js:723-735` | title = the meal; a list of text rows (`.f-menu`): "Copy yesterday’s Breakfast" (+ count; on tomorrow "Copy today’s Breakfast", on an older day the date’s), "Save as a meal", "Copy to today" (any other day) or "Copy to tomorrow" (today, Fuel 3.1; toast "Copied 2 foods to tomorrow"), "Clear Breakfast" (red text) | empty: "Nothing to copy, save or clear here yet." "Save as a meal" asks the name with `prompt()` (`food.js:738`); "Clear" confirms. Pictures `fresh-dark-28`, `-34` |
 | Saved meal | `sheetSavedMeal` `food.js:744-757` | title = its name, "‹ Back", four total tiles, its foods (name, amount, kcal, a 32x32 `✕`), Meal `.seg`, "Add 3 foods to Dinner", "Rename" (`prompt()`), "Delete meal" (confirm) | Picture `fresh-dark-31-food-saved-meal` |
 
 ---

@@ -172,6 +172,8 @@ What this means for Reset, Import and Restore on a phone signed in beside a seco
 - compares the **first snapshot from the server in a session** (not from the offline cache) with the note (sync#4). A start with the offline cache cleared gets no `removed` for a workout deleted meanwhile, so a workout the note lists and the server no longer has is taken away here too, unless this phone changed it since (the next push sends it), it is the workout in progress here, or `unsent` names it (its write from here may never have reached the server; both are sent again). With the real SDK and `includeMetadataChanges: false` that snapshot comes only when something differs from the cache, which is exactly the case it is for (SDK);
 - takes `unsent` entries off once a snapshot from the server shows those writes as sent.
 
+**In 3.1** the `removed` branch also keeps a workout changed here and not sent yet (its copy here differs from the note: finished or edited in the second before the push), as the first-snapshot sweep above already did: it stays, leaves the note, and the next push sends it again. A copy of it that another phone **sets** in that second (its Restore holds an older version of the workout) still replaces the one here (the added/changed rule above, unchanged): a fix tried for 3.1 lost the other phone's sets when cardio was switched on during a workout, so it waits for a later release.
+
 **Food days** (`sync.js:283-312`). For each changed day, `localAhead` = the phone's day differs from `known.days[date]`:
 
 - **Removed in the cloud** (`sync.js:291-296`): ignored if the note does not list the day. Otherwise the phone's day is **deleted**, unless the phone is ahead: then its entries (minus deleted ids) stay and are pushed back.

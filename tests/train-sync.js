@@ -1,31 +1,33 @@
 #!/usr/bin/env node
-/* Cloud sync of the training app (Overload 3.0) against the fake Firebase in tests/fake-firebase/.
+/* Cloud sync of the training app (Overload, at the tree's release) against the fake Firebase in tests/fake-firebase/.
  *
  *   node tests/train-sync.js [--only=small|main] [--kind=account,flip,return,dates,expired,active,finish,relog,signin] [--base=v28] [--app=<folder>] [--port=8410]
  *
  * What must hold (SPEC section 3 item 9, section 6 and section 8; dev/notes/sync.md section 3 and hazards 1, 2, 15):
- *   - Overload 3.0 writes only users/{uid}/meta/state and users/{uid}/workouts/{id}. It issues no set and no
- *     delete below foodDays, and it neither reads nor listens there.
+ *   - Overload (the tree's release) writes only users/{uid}/meta/state and users/{uid}/workouts/{id}. It issues
+ *     no set and no delete below foodDays, and it neither reads nor listens there.
  *   - The food part of the core in meta/state (food targets, saved foods, saved meals, food deletion records)
  *     stays byte for byte what the cloud held, through: removal of the old food copy, Reset, Import, Restore,
  *     a new phone's first link, a first link of a phone that holds another food copy.
  *   - A second phone that still runs v2.8 on the same account keeps its food, and settings and workouts
  *     travel both ways.
- *   - One phone flipping v2.8 -> 3.0 -> v2.8 (a half-arrived update, a roll-back) issues no food write or delete.
+ *   - One phone flipping v2.8 -> the tree's release -> v2.8 (a half-arrived update, a roll-back) issues no food
+ *     write or delete.
  *   - The core is not sent before the cloud's core was seen in the session, and the first core of a session not
  *     before the server's own core was taken in (a cached copy is not enough: review finding S1).
  *   - What is no change of the data does not count as one (review findings S1, S5): a phone opened more than 90 days
  *     later with nothing changed sends nothing (the app drops deletion records past 90 days at every start), with or
- *     without its offline cache; a 3.0 phone's old food copy does not make its old weigh-in win over a correction
- *     made on another phone. A change made without signal still goes up, merged with what the others changed.
- *   - The note keeps every field v2.8 wrote, byte for byte; 3.0 adds `parts`, which v2.8 keeps and 3.0 uses only
- *     for the core it was worked out from.
+ *     without its offline cache; the old food copy of a phone on the tree's release does not make its old weigh-in
+ *     win over a correction made on another phone. A change made without signal still goes up, merged with what
+ *     the others changed.
+ *   - The note keeps every field v2.8 wrote, byte for byte; the tree's release adds `parts`, which v2.8 keeps and
+ *     the tree's release uses only for the core it was worked out from.
  *   - Review round 3 (runs dates, expired, active):
  *     sync#3: weigh-ins and nights merge date by date against the note. A date corrected on one phone stands when
  *       the other phone changed that list (a date of its own) while it could not sync, offline or signed out. A
- *       Reset then brings back from a second phone on 3.0 only what it logged or changed since it last synced; from a
- *       phone on v2.8, everything (its own merge). v2.8 keeps the note's new part; 3.0 with a note from v2.8 loses
- *       nothing.
+ *       Reset then brings back from a second phone on the tree's release only what it logged or changed since it
+ *       last synced; from a phone on v2.8, everything (its own merge). v2.8 keeps the note's new part; the tree's
+ *       release with a note from v2.8 loses nothing.
  *     sync#4: a weigh-in, night and workout deleted on the daily phone stay deleted when a phone is opened more than
  *       90 days later (their records gone), with or without its offline cache; that phone sends nothing. A workout
  *       whose queued write was lost with the SDK's offline store stays on its phone and is sent again (the note's
@@ -33,7 +35,8 @@
  *     code#4: a workout in progress on B (two sets ticked) stays in progress there with its sets and exercises when
  *       A imports, restores or resets (also with B closed and its cache cleared), B sends it again, and B can finish
  *       it with its sets. Finished or discarded on A, it ends on B. On a phone still on v2.8 a Reset elsewhere still
- *       erases it (v2.8's merge).
+ *       erases it (v2.8's merge). Finished on B in the second before B sends it, as A's Import deletes it in the
+ *       account: it stays on B with its sets and goes back to the account and A.
  *   - Review round 4 (runs finish, relog, signin; the last two not with --base=v28):
  *     sync#9: a workout finished on A while B's workouts answer comes 1.5 s after A's core (B sends its core, still
  *       naming the workout, in between): nothing is in progress afterwards, in the account, on B, or on A, where it
@@ -43,9 +46,10 @@
  *       check-in did it, without a time) stay in the account and on both phones, also when a core holding the record
  *       arrives in between; deleted again afterwards, they go everywhere; a phone still on v2.8 holding the record
  *       deletes them again (its merge).
- *     sync#10, #10b: signed out on 3.0, signed in on v2.8: a 3.0 start without the sync module counts as signed in
- *       (Reset says so, keeps the note, and stands). Signed in on 3.0, signed out on v2.8: it counts as signed in too
- *       (nothing it can read says otherwise); the Reset reaches the account at the next sign-in, as its question said.
+ *     sync#10, #10b: signed out on the tree's release, signed in on v2.8: a start of the tree's release without the
+ *       sync module counts as signed in (Reset says so, keeps the note, and stands). Signed in on the tree's release,
+ *       signed out on v2.8: it counts as signed in too (nothing it can read says otherwise); the Reset reaches the
+ *       account at the next sign-in, as its question said.
  *   - Review round 5 (run relog): relog#1: logged again after a Reset, Import or Restore on A (B open, or B closed
  *       from before the replace until after the re-log), they stay in the account and on both phones, also logged
  *       once more and after B is opened again; and a night logged again keeps its time when the check-in is saved
@@ -53,14 +57,16 @@
  *
  * How: every phone is a browser context with its own storage. The app's files are answered from a folder on
  * disk by a Playwright route (nothing listens on the port), so one phone can be switched between v2.8 (taken
- * from git, commit 3b17963, into a temporary folder) and 3.0 (the working tree) on the same storage, and a
- * phone can be "offline" with its app files still there, as with a service worker. The three Firebase SDK
- * files are the stand-ins of tests/fake-firebase/; no outside host is contacted.
+ * from git, commit 3b17963, into a temporary folder) and the tree's release (the working tree) on the same
+ * storage, and a phone can be "offline" with its app files still there, as with a service worker. The three
+ * Firebase SDK files are the stand-ins of tests/fake-firebase/; no outside host is contacted. The printed lines
+ * name the tree's release as the tree says it (VERSION in overload.js of the folder served, lib.treeRelease).
  *
- *   --base=v28   run the 3.0 side as v2.8's own files plus this tree's sync.js. For use while the training
+ *   --base=v28   run the tree's side as v2.8's own files plus this tree's sync.js. For use while the training
  *                app's other files are being changed and cannot be loaded. The checks about what the app's
  *                Reset, Import and Restore do then describe v2.8's app, and must be run again without the flag.
- *   --app=DIR    another folder to serve as 3.0 (default: the repo this file is in).
+ *   --app=DIR    another folder to serve as the tree's side, at the release it says (default: the repo this
+ *                file is in).
  *
  * The app-side actions: Reset, Import, Restore and the removal of the old food log are done through the app's
  * own buttons (Settings; the removal as the app asks for it: Save as a file first, then Remove). A changed
@@ -80,6 +86,8 @@ const { createCloud } = require('./fake-firebase/route');
 
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const m = /^--([^=]+)(?:=(.*))?$/.exec(a); return m ? [m[1], m[2] == null ? true : m[2]] : [a, true]; }));
 const PORT = Number(args.port) || 8410;
+// The release of the folder served as the tree's side (--app, default this repo), read from it for the printed lines.
+const REL = lib.treeRelease(args.app ? path.resolve(String(args.app)) : lib.REPO);
 const ORIGIN = lib.LOCAL + ':' + PORT;
 const V28_COMMIT = '3b17963';
 const EMAIL = 'owner@example.com', PASSWORD = 'correct horse';
@@ -110,7 +118,7 @@ function extractV28() {
   if (!fs.existsSync(path.join(dir, 'sync.js'))) throw new Error('could not extract v2.8 (' + V28_COMMIT + ') from git');
   return dir;
 }
-// v2.8's files with this tree's sync.js: the stand-in for 3.0 while the rest of the app is being changed.
+// v2.8's files with this tree's sync.js: the stand-in for the tree's release while the rest of the app is being changed.
 function v28WithNewSync(v28, from) {
   const dir = tempDir('overload-v28sync-');
   fs.cpSync(v28, dir, { recursive: true });
@@ -210,7 +218,7 @@ const cloudCore = (run) => { const d = run.cloud.get(META); return d ? JSON.pars
 const cloudFood = (run) => foodPartOf(run.cloud.get(META).core);
 // The food part inside one logged write of meta/state.
 const writtenFood = (w) => foodPartOf(JSON.parse(w.json).core);
-// The whole log, in order: every core a phone on 3.0 wrote must carry the food part of the core the cloud held
+// The whole log, in order: every core a phone on the tree's release wrote must carry the food part of the core the cloud held
 // just before it. Returns the writes that did not.
 function foodChangedBy30(run) {
   const on30 = (w) => run.phones.some((p) => p.name === w.who && p.eras.some((e) => e.version === 'v30' && w.n >= e.from && w.n < e.to));
@@ -245,7 +253,7 @@ const removeAllFood = (phone) => phone.ev(() => {
   window.__overload.save();
 });
 async function settings(phone) { await lib.openTab(phone.page, 'settings'); }
-// The app's own removal (3.0, the card "Food has moved"): it is offered only after the log was copied or saved
+// The app's own removal (the tree's release, the card "Food has moved"): it is offered only after the log was copied or saved
 // on this phone, so the log is saved as a file first; then Remove, and its two questions are answered yes.
 // Returns false when the app has no such card (v2.8's files with the new sync.js).
 async function uiRemoveFoodLog(phone) {
@@ -268,7 +276,11 @@ async function uiImport(phone, fileText, workouts) {
   await phone.page.setInputFiles('#import-file', { name: 'overload-backup-2026-11-21.json', mimeType: 'application/json', buffer: Buffer.from(fileText) }, { timeout: 5000 });
   await phone.page.waitForFunction((n) => window.__overload.state.workouts.length === n, workouts, { timeout: 8000 });
 }
+// Waits until the copy's data is in place: its number of workouts (when not given, read from the copy itself). The
+// app first stores a copy of what is there now (IndexedDB): on a busy machine that can end after settle(), which only
+// watches the cloud.
 async function uiRestore(phone, id, workouts) {
+  if (workouts == null) workouts = await phone.ev((x) => window.__overloadBackup.get(x).then((r) => JSON.parse(r.text).workouts.length), id);
   await settings(phone);
   await phone.page.click('#safety-copies [data-action="restore-copy"][data-id="' + id + '"]', { timeout: 8000 });
   await phone.page.waitForFunction((n) => window.__overload.state.workouts.length === n, workouts, { timeout: 8000 });
@@ -297,22 +309,22 @@ async function accountRun(browser, trees, fx, other) {
   const fixtureFood = foodPieces(fx.text);
   const note0 = await lib.readStorageText(A.page, NOTE);
 
-  // ---- start signed in on 3.0 ----
+  // ---- start signed in on the tree's release ----
   let mark = cloud.mark();
   await A.restart('v30');
-  c(await settle(run), 'A starts on 3.0 and comes to rest');
-  c((await A.ev(() => (window.__overloadSync.user || {}).uid)) === 'U1', 'A is still signed in on 3.0');
+  c(await settle(run), 'A starts on ' + REL + ' and comes to rest');
+  c((await A.ev(() => (window.__overloadSync.user || {}).uid)) === 'U1', 'A is still signed in on ' + REL);
   let ws = cloud.writes({ from: mark });
-  c(!ws.some((w) => FOOD_PATH.test(w.path)) && ws.every((w) => w.path === META), 'the 3.0 start writes nothing below foodDays or workouts', 'writes: ' + brief(ws));
-  if (trees.strict) c(ws.length === 0, 'the 3.0 start writes nothing at all (v2.8 app files with the new sync.js)', 'writes: ' + brief(ws));
-  c(cloud.reads({ who: 'A', from: mark, path: FOOD_PATH }).length === 0, '3.0 does not read foodDays and does not listen there');
-  c(cloud.reads({ who: 'A', from: mark, path: /meta\/state$/ }).length > 0 && cloud.reads({ who: 'A', from: mark, path: /\/workouts$/ }).length > 0, '3.0 listens to meta/state and workouts');
+  c(!ws.some((w) => FOOD_PATH.test(w.path)) && ws.every((w) => w.path === META), 'the ' + REL + ' start writes nothing below foodDays or workouts', 'writes: ' + brief(ws));
+  if (trees.strict) c(ws.length === 0, 'the ' + REL + ' start writes nothing at all (v2.8 app files with the new sync.js)', 'writes: ' + brief(ws));
+  c(cloud.reads({ who: 'A', from: mark, path: FOOD_PATH }).length === 0, REL + ' does not read foodDays and does not listen there');
+  c(cloud.reads({ who: 'A', from: mark, path: /meta\/state$/ }).length > 0 && cloud.reads({ who: 'A', from: mark, path: /\/workouts$/ }).length > 0, REL + ' listens to meta/state and workouts');
   // One field is added to it: parts, worked out from the core the note names (the cached core is that one).
   const note1 = await lib.readStorageText(A.page, NOTE), parts1 = (JSON.parse(note1) || {}).parts;
   c(!!parts1 && note1 === note0.slice(0, -1) + ',"parts":' + JSON.stringify(parts1) + '}' && parts1.core === JSON.parse(note0).core,
     'the note overload.sync.v1 is exactly as v2.8 left it (food days included), with one field added: parts, for the core it names', String(note1).slice(0, 120));
   c(sameFood(await storedFood(A), fixtureFood), 'A\'s old food copy (food, diary, deleted.food) is the fixture\'s, byte for byte');
-  c(cloudFood(run) === food0 && JSON.stringify(cloud.snapshot(DAYS)) === days0, 'cloud: food part of meta/state and all food days unchanged by the 3.0 start');
+  c(cloudFood(run) === food0 && JSON.stringify(cloud.snapshot(DAYS)) === days0, 'cloud: food part of meta/state and all food days unchanged by the ' + REL + ' start');
   c((await A.ev(() => window.__overloadSync.foodInCloud)) === true, 'foodInCloud is true: the note proves the account holds this phone\'s food log');
 
   // ---- a training setting, a workout ----
@@ -345,16 +357,16 @@ async function accountRun(browser, trees, fx, other) {
   // settings and workouts, both ways
   mark = cloud.mark();
   const rest2 = rest1 + 15;
-  await changeRest(A, rest2); c(await settle(run), 'A (3.0) changes a setting; the phones come to rest');
+  await changeRest(A, rest2); c(await settle(run), 'A (' + REL + ') changes a setting; the phones come to rest');
   c((await memState(B)).settings.restSec === rest2, 'A -> B: the setting arrived on the v2.8 phone');
   c(keptFood(await storedFood(B), bFood), 'B kept its food while taking A\'s core');
   await B.ev(() => { window.__overload.state.settings.increment = 7.5; window.__overload.save(); });
   c(await settle(run), 'B (v2.8) changes a setting; the phones come to rest');
-  c((await memState(A)).settings.increment === 7.5, 'B -> A: the setting arrived on the 3.0 phone');
+  c((await memState(A)).settings.increment === 7.5, 'B -> A: the setting arrived on the ' + REL + ' phone');
   await addWorkout(A, 'testworkoutA2'); await settle(run);
   c((await memState(B)).workouts.some((w) => w.id === 'testworkoutA2'), 'A -> B: the workout arrived on the v2.8 phone');
   await addWorkout(B, 'testworkoutB1'); await settle(run);
-  c((await memState(A)).workouts.some((w) => w.id === 'testworkoutB1'), 'B -> A: the workout arrived on the 3.0 phone');
+  c((await memState(A)).workouts.some((w) => w.id === 'testworkoutB1'), 'B -> A: the workout arrived on the ' + REL + ' phone');
   ws = cloud.writes({ who: 'A', from: mark });
   c(ws.every((w) => TRAINING_PATH.test(w.path)), 'A wrote only meta/state and workouts during the exchange', 'A\'s writes: ' + brief(ws));
   c(sameFood(await storedFood(A), fixtureFood), 'A\'s old food copy still did not change');
@@ -458,14 +470,14 @@ async function accountRun(browser, trees, fx, other) {
   c(cloudFood(run) === foodB && cloudCore(run).settings.restSec === rest3 + 45, 'a later core from A still carries the cloud\'s food part, not A\'s empty one');
   c(keptFood(await storedFood(B), bFood), 'B (v2.8) kept its saved foods, meals and targets');
 
-  // ---- a new phone's first link on 3.0 ----
+  // ---- a new phone's first link on the tree's release ----
   mark = cloud.mark();
   const C = await makePhone(run, 'C', null, 'v30');
   await C.open();
   await C.ev(([e, p]) => window.__overloadSync.signIn(e, p), [EMAIL, PASSWORD]);
-  c(await settle(run), 'C (3.0, a new phone) signs in; the phones come to rest');
+  c(await settle(run), 'C (' + REL + ', a new phone) signs in; the phones come to rest');
   const rc = cloud.reads({ who: 'C', from: mark });
-  c(rc.some((r) => r.type === 'get' && r.path === META) && rc.some((r) => r.type === 'list' && r.path === WORKOUTS) && !rc.some((r) => FOOD_PATH.test(r.path)), 'first link on 3.0 reads meta/state and workouts, never foodDays');
+  c(rc.some((r) => r.type === 'get' && r.path === META) && rc.some((r) => r.type === 'list' && r.path === WORKOUTS) && !rc.some((r) => FOOD_PATH.test(r.path)), 'first link on ' + REL + ' reads meta/state and workouts, never foodDays');
   let cs = await memState(C);
   c(cs.workouts.length === (await memState(A)).workouts.length && cs.settings.restSec === rest3 + 45, 'C took the account\'s training data', cs.workouts.length + ' workouts');
   c(Object.keys(cs.diary).length === 0 && Object.keys(cs.food.foods).length === 0 && Object.keys(cs.food.meals).length === 0, 'C took no food: diary, saved foods and meals stay empty');
@@ -485,7 +497,7 @@ async function accountRun(browser, trees, fx, other) {
     await D.open();
     const dFood = foodPieces(other.text);
     await D.ev(([e, p]) => window.__overloadSync.signIn(e, p), [EMAIL, PASSWORD]);
-    c(await settle(run), 'D (3.0, holding the ' + other.name + ' data) signs in to this account; the phones come to rest');
+    c(await settle(run), 'D (' + REL + ', holding the ' + other.name + ' data) signs in to this account; the phones come to rest');
     c(sameFood(await storedFood(D), dFood), 'D\'s own old food copy is untouched by the first link (nothing merged in, nothing dropped)');
     ws = cloud.writes({ who: 'D', from: mark });
     c(ws.every((w) => TRAINING_PATH.test(w.path)) && !cloud.reads({ who: 'D', from: mark, path: FOOD_PATH }).length, 'D\'s first link: no read, set or delete below foodDays', 'D\'s writes: ' + brief(ws));
@@ -548,10 +560,10 @@ async function accountRun(browser, trees, fx, other) {
 
   // ---- the whole run ----
   const by30 = cloud.writes().filter((w) => run.phones.some((p) => p.name === w.who && p.eras.some((e) => e.version === 'v30' && w.n >= e.from && w.n < e.to)));
-  c(by30.length > 0 && by30.every((w) => TRAINING_PATH.test(w.path)), 'every write issued by a phone on 3.0 in this run went to meta/state or workouts', by30.length + ' writes, ' + by30.filter((w) => !TRAINING_PATH.test(w.path)).length + ' elsewhere');
-  c(!by30.some((w) => FOOD_PATH.test(w.path)), 'no set or delete whose path holds /foodDays/ was issued by 3.0 in any scenario');
+  c(by30.length > 0 && by30.every((w) => TRAINING_PATH.test(w.path)), 'every write issued by a phone on ' + REL + ' in this run went to meta/state or workouts', by30.length + ' writes, ' + by30.filter((w) => !TRAINING_PATH.test(w.path)).length + ' elsewhere');
+  c(!by30.some((w) => FOOD_PATH.test(w.path)), 'no set or delete whose path holds /foodDays/ was issued by ' + REL + ' in any scenario');
   const changed = foodChangedBy30(run);
-  c(changed.length === 0, 'every core written on 3.0 carried the food part the cloud held just before it, byte for byte', by30.filter((w) => w.path === META).length + ' cores written on 3.0, ' + changed.length + ' with another food part');
+  c(changed.length === 0, 'every core written on ' + REL + ' carried the food part the cloud held just before it, byte for byte', by30.filter((w) => w.path === META).length + ' cores written on ' + REL + ', ' + changed.length + ' with another food part');
   c(keptFood(await storedFood(B), bFood) && JSON.stringify(cloud.snapshot(DAYS)) === daysB, 'at the end B (v2.8) has its food and the cloud its food days');
   const errors = run.phones.reduce((all, p) => all.concat(p.pageErrors.map((t) => p.name + ': ' + t.split('\n')[0])), []);
   c(errors.length === 0, 'no page error on any phone', errors.slice(0, 3).join(' | '));
@@ -559,7 +571,7 @@ async function accountRun(browser, trees, fx, other) {
 }
 
 // ---------------------------------------------------------------------------
-// One phone that goes back and forth between v2.8 and 3.0
+// One phone that goes back and forth between v2.8 and the tree's release
 // ---------------------------------------------------------------------------
 async function flipRun(browser, trees, fx) {
   const T = fx.name + ' flip: ';
@@ -578,7 +590,7 @@ async function flipRun(browser, trees, fx) {
   let rest = fx.state.settings.restSec === 120 ? 135 : 120;
   const order = ['v30', 'v28', 'v30', 'v28'];
   for (let i = 0; i < order.length; i++) {
-    const v = order[i], name = (v === 'v30' ? '3.0' : 'v2.8') + ' (start ' + (i + 1) + ' of ' + order.length + ')';
+    const v = order[i], name = (v === 'v30' ? REL : 'v2.8') + ' (start ' + (i + 1) + ' of ' + order.length + ')';
     let mark = cloud.mark();
     await P.restart(v);
     c(await settle(run), name + ': starts and comes to rest');
@@ -592,20 +604,20 @@ async function flipRun(browser, trees, fx) {
     c(ws.length === 1 && ws[0].path === META, name + ': a changed setting is the only write', 'writes: ' + brief(ws));
     c(cloudFood(run) === food0 && JSON.stringify(cloud.snapshot(DAYS)) === days0, name + ': the cloud\'s food part and all ' + nDays + ' food days byte-identical');
     c(sameFood(await storedFood(P), fixtureFood), name + ': the phone\'s food and diary are the fixture\'s, byte for byte');
-    // The note's parts: 3.0 keeps them for the core the note names. v2.8 keeps the field as it is when it sends a
-    // core, so it then names an older core, and 3.0 does not use it.
+    // The note's parts: the tree's release keeps them for the core the note names. v2.8 keeps the field as it is when it sends a
+    // core, so it then names an older core, and the tree's release does not use it.
     const n = await noteOf(P);
     if (v === 'v30') c(!!n.parts && n.parts.core === n.core, name + ': the note\'s parts are for the core it names');
     else c(!!n.parts && n.parts.core !== n.core, name + ': v2.8 kept the note\'s parts as they were (now for an older core, so not used)', n.parts ? 'parts for ' + n.parts.core + ', core ' + n.core : 'no parts');
   }
   c(!cloud.writes().some((w) => (w.type === 'delete' && FOOD_PATH.test(w.path))) && cloud.writes({ path: FOOD_PATH }).length === nDays, 'over all the flips: the only food writes ever issued are v2.8\'s first upload of ' + nDays + ' days; no delete');
 
-  // Signed out, the food log is removed on 3.0; then v2.8 runs again and signs in. v2.8 deletes in the cloud
+  // Signed out, the food log is removed on the tree's release; then v2.8 runs again and signs in. v2.8 deletes in the cloud
   // every day its note lists and the phone no longer has, so the note must have forgotten them already.
   await P.restart('v30'); await settle(run);
   await P.ev(() => window.__overloadSync.signOut());
   await settle(run);
-  c(Object.keys((await noteOf(P)).days).length === nDays, 'signed out on 3.0: the note is kept, with its ' + nDays + ' food days');
+  c(Object.keys((await noteOf(P)).days).length === nDays, 'signed out on ' + REL + ': the note is kept, with its ' + nDays + ' food days');
   const noteNow = await removeDiary(P);
   c(noteNow && Object.keys(noteNow.days).length === 0 && noteNow.uid === 'U1', 'the food log removed while signed out: its days are forgotten in the stored note at once');
   let mark = cloud.mark();
@@ -621,7 +633,7 @@ async function flipRun(browser, trees, fx) {
   // nothing forgot the days at that moment. The next start with the module forgets them in its push; and a
   // batch the cloud refuses puts the note back as it was before the push, which must not bring them back.
   await P.restart('v30'); await settle(run);
-  c(Object.keys((await noteOf(P)).days).length === nDays, 'back on 3.0 the note lists the ' + nDays + ' days again (as v2.8 noted them)');
+  c(Object.keys((await noteOf(P)).days).length === nDays, 'back on ' + REL + ' the note lists the ' + nDays + ' days again (as v2.8 noted them)');
   const coreBefore = (await noteOf(P)).core;
   await P.restart('v30', true);
   c((await P.ev(() => typeof window.__overloadSync)) === 'undefined', 'a start without the Firebase SDK: the app runs, the sync module does not');
@@ -640,8 +652,8 @@ async function flipRun(browser, trees, fx) {
   c(cloud.writes({ from: mark }).some((w) => w.path === META && w.state === 'applied') && cloudCore(run).settings.restSec === rest + 15, 'the retry a minute later sends the core');
   c(JSON.stringify(cloud.snapshot(DAYS)) === days0 && cloudFood(run) === food0, 'the cloud\'s food days and food part are byte-identical at the end');
   const by30 = cloud.writes().filter((w) => P.eras.some((e) => e.version === 'v30' && w.n >= e.from && w.n < e.to));
-  c(by30.every((w) => TRAINING_PATH.test(w.path)), 'every write issued on 3.0 went to meta/state or workouts', by30.length + ' writes');
-  c(foodChangedBy30(run).length === 0, 'every core written on 3.0 carried the food part the cloud held just before it, byte for byte');
+  c(by30.every((w) => TRAINING_PATH.test(w.path)), 'every write issued on ' + REL + ' went to meta/state or workouts', by30.length + ' writes');
+  c(foodChangedBy30(run).length === 0, 'every core written on ' + REL + ' carried the food part the cloud held just before it, byte for byte');
   c(P.pageErrors.length === 0, 'no page error', P.pageErrors.slice(0, 3).map((t) => t.split('\n')[0]).join(' | '));
   await P.close();
 }
@@ -649,7 +661,7 @@ async function flipRun(browser, trees, fx) {
 // ---------------------------------------------------------------------------
 // Phones that come back (review findings S1 and S5): what is no change of the data must not count as one
 // ---------------------------------------------------------------------------
-// S5: a 3.0 phone's old food copy always differs from the account's food part once a phone on v2.8 has logged food;
+// S5: the old food copy of a phone on the tree's release always differs from the account's food part once a phone on v2.8 has logged food;
 // that must not make its old weigh-in win over a correction made on another phone.
 // S1: the app drops deletion records older than 90 days at every start. A phone opened after more than 90 days,
 // with nothing changed on it, must send nothing; and a phone that did change something without signal sends its
@@ -667,7 +679,7 @@ async function returnRun(browser, trees, fx) {
   const deleteWeighIn = (phone) => phone.ev(() => { const s = window.__overload.state, b = s.bodyweight[0]; s.bodyweight = s.bodyweight.slice(1); s.deleted.bw[b.date] = Date.now(); window.__overload.save(); return b.date; });
   const restAndDay = (s) => 'restSec ' + s.settings.restSec + ', day 1 "' + s.program.days[0].name + '"';
 
-  // ---- the account: A (the daily phone) on 3.0, B on v2.8, R and Q (phones that are put away) on 3.0 ----
+  // ---- the account: A (the daily phone) on the tree's release, B on v2.8, R and Q (phones that are put away) on it too ----
   const A = await makePhone(run, 'A', fx, 'v28');
   await A.open();
   await A.ev(([e, p]) => window.__overloadSync.createAccount(e, p), [EMAIL, PASSWORD]);
@@ -675,7 +687,7 @@ async function returnRun(browser, trees, fx) {
   await A.restart('v30');
   const B = await makePhone(run, 'B', null, 'v28'), R = await makePhone(run, 'R', null, 'v30'), Q = await makePhone(run, 'Q', null, 'v30');
   for (const p of [B, R, Q]) { await p.open(); await signIn(p); await settle(run); }
-  c(await settle(run), 'set-up: A, R and Q on 3.0 and B on v2.8 share the account and come to rest');
+  c(await settle(run), 'set-up: A, R and Q on ' + REL + ' and B on v2.8 share the account and come to rest');
 
   // ---- S5: B changes the food part while A is open, then corrects a weigh-in while A is closed ----
   await B.ev(() => { const s = window.__overload.state; s.food.targets.kcal = 2345; window.__overload.save(); });
@@ -770,8 +782,8 @@ async function returnRun(browser, trees, fx) {
 
   // ---- the whole run ----
   const by30 = cloud.writes().filter((w) => run.phones.some((p) => p.name === w.who && p.eras.some((e) => e.version === 'v30' && w.n >= e.from && w.n < e.to)));
-  c(by30.every((w) => TRAINING_PATH.test(w.path)), 'every write issued on 3.0 went to meta/state or workouts', by30.length + ' writes');
-  c(foodChangedBy30(run).length === 0, 'every core written on 3.0 carried the food part the cloud held just before it, byte for byte');
+  c(by30.every((w) => TRAINING_PATH.test(w.path)), 'every write issued on ' + REL + ' went to meta/state or workouts', by30.length + ' writes');
+  c(foodChangedBy30(run).length === 0, 'every core written on ' + REL + ' carried the food part the cloud held just before it, byte for byte');
   const errors = run.phones.reduce((all, p) => all.concat(p.pageErrors.map((t) => p.name + ': ' + t.split('\n')[0])), []);
   c(errors.length === 0, 'no page error on any phone', errors.slice(0, 3).join(' | '));
   for (const p of run.phones) await p.close();
@@ -787,7 +799,7 @@ const nightAt = (s, d) => { const x = (s.sleep || []).find((n) => n.date === d);
 const signInPhone = (phone) => phone.ev(([e, p]) => window.__overloadSync.signIn(e, p), [EMAIL, PASSWORD]);
 const dayBefore = (date, n) => new Date(Date.parse(date + 'T12:00:00Z') - n * DAY_MS).toISOString().slice(0, 10);
 const listsOf = (s) => JSON.stringify([(s.bodyweight || []).map((b) => b.date + ':' + b.weight), (s.sleep || []).map((n) => n.date + ':' + n.total)]);
-// A (seeded with the fixture) creates the account on v2.8 and goes on to 3.0; each other phone is new, on the
+// A (seeded with the fixture) creates the account on v2.8 and goes on to the tree's release; each other phone is new, on the
 // version given, and signs in.
 async function sharedAccount(run, fx, others) {
   const A = await makePhone(run, 'A', fx, 'v28');
@@ -803,7 +815,7 @@ async function sharedAccount(run, fx, others) {
 
 // sync#3: a weigh-in or night corrected on one phone stands, also when the other phone changed that list (logged a
 // date of its own) while it could not sync. What Reset on one phone brings back from a second one after that rule.
-// And the note's new part (a hash of each date) for v2.8, which keeps it, and back on 3.0, which falls back safely.
+// And the note's new part (a hash of each date) for v2.8, which keeps it, and back on the tree's release, which falls back safely.
 async function datesRun(browser, trees, fx) {
   const T = fx.name + ' dates: ';
   const run = { browser, trees, meta: fx.meta, cloud: createCloud(), phones: [] };
@@ -811,7 +823,7 @@ async function datesRun(browser, trees, fx) {
   const c = (ok, label, detail) => check(ok, T + label, detail);
   const { A, B } = await sharedAccount(run, fx, [['B', 'v30']]);
   const bwDates = fx.state.bodyweight.map((b) => b.date).sort(), nights = fx.state.sleep.map((n) => n.date).sort();
-  c(listsOf(cloudCore(run)) === listsOf(await memState(B)) && bwDates.length >= 3 && nights.length >= 2, 'set-up: A (3.0) and B (3.0, a new phone) share the account', bwDates.length + ' weigh-ins, ' + nights.length + ' nights');
+  c(listsOf(cloudCore(run)) === listsOf(await memState(B)) && bwDates.length >= 3 && nights.length >= 2, 'set-up: A (' + REL + ') and B (' + REL + ', a new phone) share the account', bwDates.length + ' weigh-ins, ' + nights.length + ' nights');
   const note = await noteOf(B);
   c(!!note.parts && !!note.parts.dates && Object.keys(note.parts.dates.bodyweight).length === bwDates.length && Object.keys(note.parts.dates.sleep).length === nights.length,
     'B\'s note holds a hash of each weigh-in and night of the core it names', note.parts && note.parts.dates ? Object.keys(note.parts.dates.bodyweight).length + ' and ' + Object.keys(note.parts.dates.sleep).length : 'no dates');
@@ -853,10 +865,10 @@ async function datesRun(browser, trees, fx) {
     c(listsOf(core) === listsOf(a) && listsOf(a) === listsOf(b), how + ': the account and both phones hold the same weigh-ins and nights, each date once');
   }
 
-  // What Reset on A brings back from B (3.0) under that rule: only what B logged or changed since it last synced.
+  // What Reset on A brings back from B (the tree's release) under that rule: only what B logged or changed since it last synced.
   let mark = cloud.mark();
   await uiReset(A);
-  c(await settle(run), 'Reset on A with B (3.0) signed in; the phones come to rest');
+  c(await settle(run), 'Reset on A with B (' + REL + ') signed in; the phones come to rest');
   let ln = [cloudCore(run), await memState(A), await memState(B)].map((s) => s.bodyweight.length + '/' + s.sleep.length);
   c(ln.every((x) => x === '0/0'), 'Reset on A: no weigh-in or night comes back from B, which changed none since it last synced (weigh-ins/nights: account, A, B)', ln.join(', ') + '; writes: ' + brief(cloud.writes({ from: mark })));
   const p1 = bwDates[bwDates.length - 1], p2 = dayBefore(p1, 1), p3 = dayBefore(p1, 2);
@@ -876,12 +888,12 @@ async function datesRun(browser, trees, fx) {
   await settle(run);
   c((await memState(V)).bodyweight.length === 3, 'V (v2.8) signs in and holds the three weigh-ins');
   await uiReset(A);
-  c(await settle(run), 'Reset on A with V (v2.8) and B (3.0) signed in; the phones come to rest');
+  c(await settle(run), 'Reset on A with V (v2.8) and B (' + REL + ') signed in; the phones come to rest');
   ln = [cloudCore(run), await memState(A), await memState(B), await memState(V)].map((s) => s.bodyweight.length);
   c(ln.every((x) => x === 3), 'with a phone still on 2.8 signed in, its weigh-ins come back (account, A, B, V hold 3): the question must still say so for such a phone', ln.join(', '));
   await V.page.close();
 
-  // The note's parts on v2.8 and back: v2.8 keeps them as they are; 3.0 then merges by v2.8's rule until it has the
+  // The note's parts on v2.8 and back: v2.8 keeps them as they are; the tree's release then merges by v2.8's rule until it has the
   // noted core again (here the first core it sees is the server's newer one: its offline cache is cleared), and
   // loses nothing.
   const before = await noteOf(B);
@@ -895,9 +907,9 @@ async function datesRun(browser, trees, fx) {
   await settle(run);
   B.device.clearCache();
   await B.restart('v30');
-  c(await settle(run), 'A corrects a weigh-in and logs a night while B is closed; B opens on 3.0 again with that note, its offline cache cleared; the phones come to rest');
+  c(await settle(run), 'A corrects a weigh-in and logs a night while B is closed; B opens on ' + REL + ' again with that note, its offline cache cleared; the phones come to rest');
   const bb = await memState(B), aa = await memState(A), cc = cloudCore(run), back = await noteOf(B);
-  c(bwAt(bb, fixD) === 168.8 && nightAt(bb, fixD) === 401 && listsOf(bb) === listsOf(aa) && listsOf(aa) === listsOf(cc), 'B (3.0, note from v2.8) took A\'s correction and night; the account, A and B hold the same weigh-ins and nights', listsOf(bb) + ' | ' + listsOf(cc));
+  c(bwAt(bb, fixD) === 168.8 && nightAt(bb, fixD) === 401 && listsOf(bb) === listsOf(aa) && listsOf(aa) === listsOf(cc), 'B (' + REL + ', note from v2.8) took A\'s correction and night; the account, A and B hold the same weigh-ins and nights', listsOf(bb) + ' | ' + listsOf(cc));
   c(!!back.parts && back.parts.core === back.core && !!back.parts.dates, 'B\'s note has parts with dates again, for the core it names');
   const errors = run.phones.reduce((all, p) => all.concat(p.pageErrors.map((t) => p.name + ': ' + t.split('\n')[0])), []);
   c(errors.length === 0, 'no page error on any phone', errors.slice(0, 3).join(' | '));
@@ -963,7 +975,7 @@ async function expiredRun(browser, trees, fx) {
   c(!!cloud.get(WORKOUTS + '/testworkoutR1') && (await memState(A)).workouts.some((w) => w.id === 'testworkoutR1'), 'R sent it again: the account and A have it', 'R\'s writes: ' + brief(cloud.writes({ who: 'R', from: mark })));
   c(!(await noteOf(R)).unsent, 'once it was sent, the note lists nothing as unsent');
 
-  // v2.8 keeps the new field as it is; back on 3.0 it clears itself once the server shows the write.
+  // v2.8 keeps the new field as it is; back on the tree's release it clears itself once the server shows the write.
   await R.device.setOffline(true);
   await addWorkout(R, 'testworkoutR2'); await settle(run, [R]);
   const unsent = JSON.stringify((await noteOf(R)).unsent);
@@ -974,7 +986,7 @@ async function expiredRun(browser, trees, fx) {
   await R.restart('v30'); await settle(run);
   await addWorkout(A, 'testworkoutA9'); await settle(run);
   r = await memState(R);
-  c(!(await noteOf(R)).unsent && r.workouts.some((w) => w.id === 'testworkoutA9'), 'back on 3.0, the next snapshot from the server shows R\'s write: the note no longer lists it as unsent');
+  c(!(await noteOf(R)).unsent && r.workouts.some((w) => w.id === 'testworkoutA9'), 'back on ' + REL + ', the next snapshot from the server shows R\'s write: the note no longer lists it as unsent');
   const errors = run.phones.reduce((all, p) => all.concat(p.pageErrors.map((t) => p.name + ': ' + t.split('\n')[0])), []);
   c(errors.length === 0, 'no page error on any phone', errors.slice(0, 3).join(' | '));
   for (const p of run.phones) await p.close();
@@ -1026,7 +1038,7 @@ async function activeRun(browser, trees, fx) {
 
   const rounds = [
     ['Import of a backup file on A', false, () => uiImport(A, fileText, fx.state.workouts.length)],
-    ['Restore of the copy "Before import" on A', false, async () => { await settings(A); await A.page.click('#safety-copies [data-action="restore-copy"][data-id="before-import"]', { timeout: 8000 }); }],
+    ['Restore of the copy "Before import" on A', false, () => uiRestore(A, 'before-import')],
     ['Import on A while B is closed, its offline cache cleared', true, () => uiImport(A, fileText, fx.state.workouts.length)],
     ['Reset on A', false, () => uiReset(A)]
   ];
@@ -1065,6 +1077,25 @@ async function activeRun(browser, trees, fx) {
   b = await workoutOn(B, id);
   c(!b.there && !b.activeId && !cloud.get(WORKOUTS + '/' + id) && !(await workoutOn(A, id)).there, 'discarded on A: gone from B and from the account', JSON.stringify(b));
 
+  // B finishes its workout just as A imports a backup: A's upload deletes the workout's document, and that reaches B
+  // before B has sent the finished copy (B sends a second after a save: its clock is held for that second). B changed
+  // it since it last synced, so it stays on B with its sets and goes back to the account, as the question on A says.
+  id = await start(B);
+  await stopClock(B);
+  const mark = cloud.mark();
+  await finish(B);
+  await uiImport(A, fileText, fx.state.workouts.length);
+  // A may hold as many workouts as the file before the import (the small fixture): wait until it took this one away.
+  await A.page.waitForFunction((w) => !window.__overload.state.workouts.some((x) => x.id === w), id, { timeout: 8000 });
+  await A.page.clock.runFor(1100); await cloud.idle();
+  b = await workoutOn(B, id);
+  c(!cloud.get(WORKOUTS + '/' + id) && !cloud.writes({ from: mark, who: 'B' }).length, 'B finishes a workout while A imports a backup; A\'s upload deletes it in the account before B has sent it', 'writes: ' + brief(cloud.writes({ from: mark })));
+  c(b.there && b.finished && b.ticked >= 2 && !b.activeId, 'B keeps the workout it finished and has not sent yet, with its ticked sets', JSON.stringify(b));
+  await B.page.clock.resume();
+  c(await settle(run), 'B finishes a workout while A imports; the phones come to rest');
+  const bf = await workoutOn(B, id), af2 = await workoutOn(A, id), fdoc = cloud.get(WORKOUTS + '/' + id);
+  c(!!fdoc && !!JSON.parse(fdoc.data).finishedAt && bf.finished && af2.finished && af2.ticked >= 2 && !af2.activeId && !cloudCore(run).active, 'B sent it again: the account and A have it finished with its sets; nothing is in progress anywhere', JSON.stringify(af2));
+
   // A phone still on 2.8 has v2.8's merge: there the workout in progress is lost (the question must say so).
   await B.page.close();
   const V = await makePhone(run, 'V', null, 'v28');
@@ -1094,6 +1125,14 @@ const holdWorkouts = (phone) => phone.ev(() => {
   window.__hold = true;
 });
 const releaseWorkouts = (phone) => phone.ev(() => { window.__hold = false; (window.__held || []).splice(0).forEach((f) => f()); });
+// The phone's clock stops: its timers wait for runFor or resume, so a push due a second after a save does not go yet.
+// The page's time runs on until then, so a time to stop at that has passed meanwhile is asked for again.
+async function stopClock(phone) {
+  for (let k = 0; ; k++) {
+    try { await phone.page.clock.pauseAt(await phone.ev(() => Date.now() + 200)); return; }
+    catch (e) { if (k >= 5 || !/past/.test(String(e && e.message))) throw e; }
+  }
+}
 const until = async (fn, what) => { for (let i = 0; i < 200; i++) { if (await fn()) return; await new Promise((r) => setTimeout(r, 50)); } throw new Error('waited in vain: ' + what); };
 // `act` on A ends B's workout in progress (Finish). B takes A's core while its workouts answer is held, B's own push
 // goes in that gap, then the answer is let through. Returns the writes made meanwhile, for the detail of a check.
@@ -1177,7 +1216,7 @@ async function uiCheckin(phone, today, weight, minutes) {
   await pg.waitForFunction(([d, w, t]) => { const s = window.__overload.state; return s.bodyweight.some((x) => x.date === d && x.weight === w) && s.sleep.some((x) => x.date === d && x.total === t); }, [today, weight, minutes], { timeout: 5000 });
 }
 
-// sync#7: a weigh-in and a night deleted and then logged again stay, in the account and on every phone on 3.0. The
+// sync#7: a weigh-in and a night deleted and then logged again stay, in the account and on every phone on the tree's release. The
 // app takes the deletion record away when it is logged again; the other phones still hold it, and their merges
 // brought it back (and the entry went). Run through the app's buttons on A and on B, against a core that still holds
 // the record arriving at A after it logged again, and as the check-in of every version did it (the record taken
@@ -1194,7 +1233,7 @@ async function relogRun(browser, trees, fx) {
   const three = async () => { const s = [cloudCore(run), await memState(A), await memState(B)]; return { bw: s.map((x) => bwAt(x, today)), night: s.map((x) => nightAt(x, today)), rec: s.map((x) => !!(x.deleted.bw[today] || x.deleted.sleep[today])), s }; };
   const show = (t) => 'weigh-in (account, A, B) ' + t.bw.join(', ') + '; night ' + t.night.join(', ') + '; a record of the date ' + t.rec.join(', ');
   const all = (t, w, n) => t.bw.every((x) => x === w) && t.night.every((x) => x === n) && !t.rec.some(Boolean);
-  c(units === 'lb' || units === 'kg', 'set-up: A (3.0) and B (3.0, a new phone) share the account; today is ' + today);
+  c(units === 'lb' || units === 'kg', 'set-up: A (' + REL + ') and B (' + REL + ', a new phone) share the account; today is ' + today);
 
   // 1. On A: deleted in Edit weigh-ins and Edit nights, then logged again in the check-in.
   await uiDeleteToday(A, today); await settle(run);
@@ -1324,8 +1363,8 @@ async function relogRun(browser, trees, fx) {
   for (const p of run.phones) await p.close();
 }
 
-// sync#10, sync#10b: what a start of 3.0 without the sync module takes the phone to be, after a sign-in or a sign-out
-// made on v2.8 (a roll-back). Signed out, 3.0 keeps the note in a form of its own (its text ends with a line break);
+// sync#10, sync#10b: what a start of the tree's release without the sync module takes the phone to be, after a sign-in or a sign-out
+// made on v2.8 (a roll-back). Signed out, the tree's release keeps the note in a form of its own (its text ends with a line break);
 // any save of it by a signed-in sync module ends that form, v2.8's included, which saves it after every sign-in. A
 // sign-out on v2.8 writes nothing the app can read: the phone then counts as signed in (the questions say the
 // account changes too, the note stays), and the next sign-in sends the Reset, as the question said.
@@ -1338,15 +1377,15 @@ async function signinRun(browser, trees, fx) {
   const raw = () => lib.readStorageText(A.page, NOTE);
   const WARN = 'You are signed in to cloud sync, so the training data in your account is erased too.';
   const counts = async () => { const a = await memState(A), core = cloudCore(run); return { a: a.workouts.length + '/' + a.bodyweight.length, acct: cloud.paths(WORKOUTS).length + '/' + core.bodyweight.length }; };
-  // 3.0 alone: signed out the note takes that form, signed in again it loses it at once.
+  // The tree's release alone: signed out the note takes that form, signed in again it loses it at once.
   await A.ev(() => window.__overloadSync.signOut()); await settle(run);
   let text = await raw();
-  c(/\n$/.test(text) && JSON.parse(text).uid === 'U1', 'signed out on 3.0: the note stays, in its signed-out form (its text ends with a line break)', JSON.stringify(text.slice(-12)));
+  c(/\n$/.test(text) && JSON.parse(text).uid === 'U1', 'signed out on ' + REL + ': the note stays, in its signed-out form (its text ends with a line break)', JSON.stringify(text.slice(-12)));
   await signInPhone(A);
-  c(!/\n$/.test(await raw()), 'signed in again on 3.0: the note loses that form at once (before any upload)');
+  c(!/\n$/.test(await raw()), 'signed in again on ' + REL + ': the note loses that form at once (before any upload)');
   await settle(run);
 
-  // sync#10: signed out on 3.0, signed in on v2.8 (which changes nothing in the account), then 3.0 without the module.
+  // sync#10: signed out on the tree's release, signed in on v2.8 (which changes nothing in the account), then the tree's release without the module.
   await A.ev(() => window.__overloadSync.signOut()); await settle(run);
   const content = JSON.stringify(JSON.parse(await raw()));
   await A.restart('v28'); await settle(run);
@@ -1355,7 +1394,7 @@ async function signinRun(browser, trees, fx) {
   text = await raw();
   c(!/\n$/.test(text), 'A runs v2.8 again and signs in there: v2.8 saved the note, without that form', 'its content ' + (JSON.stringify(JSON.parse(text)) === content ? 'unchanged' : 'changed') + '; v2.8\'s writes: ' + brief(cloud.writes({ who: 'A', from: mark })));
   await A.restart('v30', true);
-  c(!(await A.ev(() => !!window.__overloadSync)), 'A starts 3.0 without the sync module');
+  c(!(await A.ev(() => !!window.__overloadSync)), 'A starts ' + REL + ' without the sync module');
   A.page.dialogs.length = 0;
   await uiReset(A);
   let q = A.page.dialogs.slice();
@@ -1364,7 +1403,7 @@ async function signinRun(browser, trees, fx) {
   let n = await counts();
   c(n.a === '0/0' && n.acct === '0/0' && (await A.ev(() => !!window.__overloadSync.user)), 'the next start with the module (signed in, from v2.8): the Reset stands on A and reached the account', 'workouts/weigh-ins: A ' + n.a + ', account ' + n.acct);
 
-  // sync#10b: signed in on 3.0, signed out on v2.8, then 3.0 without the module.
+  // sync#10b: signed in on the tree's release, signed out on v2.8, then the tree's release without the module.
   await addWorkout(A, 'testworkoutS1'); await settle(run);
   await A.restart('v28'); await settle(run);
   const before = await raw();
@@ -1374,7 +1413,7 @@ async function signinRun(browser, trees, fx) {
   A.page.dialogs.length = 0;
   await uiReset(A);
   q = A.page.dialogs.slice();
-  c(q.length === 2 && q[0].includes(WARN) && !!JSON.parse(await raw()), 'Reset on 3.0 without the module: the phone counts as signed in (nothing tells it otherwise): the question says the account is erased too, and the note stays', q.join(' / ').replace(/\n/g, ' | ').slice(0, 300));
+  c(q.length === 2 && q[0].includes(WARN) && !!JSON.parse(await raw()), 'Reset on ' + REL + ' without the module: the phone counts as signed in (nothing tells it otherwise): the question says the account is erased too, and the note stays', q.join(' / ').replace(/\n/g, ' | ').slice(0, 300));
   await A.restart('v30'); await settle(run);
   n = await counts();
   c(n.a === '0/0' && n.acct === '1/0' && /\n$/.test(await raw()) && !(await A.ev(() => !!window.__overloadSync.user)), 'the next start with the module, signed out: nothing comes back to A, the account is not changed yet, and the note takes its signed-out form', 'A ' + n.a + ', account ' + n.acct);
@@ -1392,17 +1431,17 @@ async function signinRun(browser, trees, fx) {
   const v28 = extractV28();
   const from = args.app ? path.resolve(String(args.app)) : lib.REPO;
   const trees = { v28, v30: args.base === 'v28' ? v28WithNewSync(v28, from) : from, strict: args.base === 'v28' };
-  console.log('# 3.0 side: ' + (args.base === 'v28' ? 'v2.8 app files + sync.js from ' + from + ' (a copy)' : from) + '; v2.8 side: git ' + V28_COMMIT);
+  console.log('# the tree\'s side (' + REL + '): ' + (args.base === 'v28' ? 'v2.8 app files + sync.js from ' + from + ' (a copy)' : from) + '; v2.8 side: git ' + V28_COMMIT);
   const small = lib.loadFixture('v28-state-small'), main = lib.loadFixture('v28-state');
   const browser = await lib.launch();
   const plan = [];
   const runs = { account: accountRun, flip: flipRun, return: returnRun, dates: datesRun, expired: expiredRun, active: activeRun, finish: finishRun, relog: relogRun, signin: signinRun };
-  // These check what 3.0's overload.js does beside sync.js (the check-in's time, the note's signed-out form): with
-  // --base=v28 the 3.0 side has v2.8's app.js, so they do not apply there.
+  // These check what the tree's overload.js does beside sync.js (the check-in's time, the note's signed-out form): with
+  // --base=v28 the tree's side has v2.8's app.js, so they do not apply there.
   const appOnly = ['relog', 'signin'];
   let kinds = args.kind ? String(args.kind).split(',') : Object.keys(runs);
   if (kinds.some((k) => !runs[k])) throw new Error('--kind= takes ' + Object.keys(runs).join(', '));
-  if (trees.strict && kinds.some((k) => appOnly.includes(k))) { console.log('# not run with --base=v28 (they need 3.0\'s overload.js): ' + kinds.filter((k) => appOnly.includes(k)).join(', ')); kinds = kinds.filter((k) => !appOnly.includes(k)); }
+  if (trees.strict && kinds.some((k) => appOnly.includes(k))) { console.log('# not run with --base=v28 (they need the tree\'s overload.js): ' + kinds.filter((k) => appOnly.includes(k)).join(', ')); kinds = kinds.filter((k) => !appOnly.includes(k)); }
   if (!args.only || args.only === 'small') kinds.forEach((k) => plan.push([k, small, main]));
   if (!args.only || args.only === 'main') kinds.forEach((k) => plan.push([k, main, small]));
   for (const [kind, fx, other] of plan) {

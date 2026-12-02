@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-/* Overload 3.0: the look and accessibility of the shared frame (review round 3, findings look#3, look#6 to look#10).
+/* Overload: the look and accessibility of the shared frame (review round 3, findings look#3, look#6 to look#10).
+ * Served from this tree, at the release it says it is (VERSION in overload.js, read with T.release(); never assumed).
  *
  *   node tests/train-look.js [--port=8436]
  *
@@ -35,6 +36,8 @@ const PORT = Number(args.port) || 8436;
 const run = T.runner('train-look');
 const { need, same } = run;
 const heavy = lib.loadFixture('v28-state'), small = lib.loadFixture('v28-state-small'), active = lib.loadFixture('v28-state-active');
+// The tree's release: overload.js uses a sync module only when it names this release, so the stand-in below names it.
+const RELEASE = T.release().version;
 
 // ---------------------------------------------------------------------------
 // The messages sync.js can show in #cloud-status (report() and friendly()), read from the file itself.
@@ -51,11 +54,12 @@ function syncMessages(file) {
   return [...new Set(['Synced', 'Synced 12:59 PM', 'Syncing…', 'Offline, will sync later', 'Connected'].concat(friendly, friendly.map((m) => m + retry), [raw, raw + retry]))];
 }
 const statusOf = (m) => (/^Synced/.test(m) ? 'synced' : /^Syncing/.test(m) ? 'syncing' : /^Offline/.test(m) ? 'offline' : m === 'Connected' ? 'synced' : 'error');
-// Pretends the sync module is loaded, signed in or out (null), as tests/fake-firebase is not needed for the card.
-const fakeSync = (page, email) => page.evaluate((em) => {
-  window.__overloadSync = { user: em ? { email: em, uid: 'u1' } : null, release: '3.0', foodInCloud: false, signIn() { return Promise.reject(new Error('x')); }, createAccount() {}, resetPassword() {}, signOut() {}, pushNow() {} };
+// Pretends this release's sync module is loaded (release: the tree's), signed in or out (null), as tests/fake-firebase
+// is not needed for the card.
+const fakeSync = (page, email) => page.evaluate(([em, release]) => {
+  window.__overloadSync = { user: em ? { email: em, uid: 'u1' } : null, release, foodInCloud: false, signIn() { return Promise.reject(new Error('x')); }, createAccount() {}, resetPassword() {}, signOut() {}, pushNow() {} };
   window.__overload.syncChanged();
-}, email);
+}, [email, RELEASE]);
 const pillFacts = (page) => page.evaluate(() => {
   const p = document.querySelector('#cloud-status'), card = p.closest('.card'), b = p.getBoundingClientRect(), c = card.getBoundingClientRect(), cs = getComputedStyle(card);
   const row = p.closest('.toggle-row').firstElementChild.getBoundingClientRect();

@@ -8,31 +8,33 @@
  * Real service workers in a sealed Chromium (tests/lib.js: no Playwright routing, which makes Chromium install the
  * same worker again at every update check; the browser itself stops every host but 127.0.0.1). The server is
  * lib.startSite (the tree under /overload/ by path, as GitHub Pages serves it). Every start is a cold one. Trees,
- * all temporary copies: 3.0 = this tree; 3.1 and 3.2 = sh bump.sh on copies. Each versioned file gets a marker at
- * its end, so a check can tell which release's copy ran.
+ * all temporary copies: R0 = this tree, at the release it says it is (VERSION in fuel/fuel.js, read from it: 3.1
+ * since that release); R1 and R2 = the two releases after it, made from it with sh bump.sh (3.2 and 3.3 when the tree
+ * is 3.1). Their caches are read from their workers. Each versioned file gets a marker at its end, so a check can
+ * tell which release's copy ran. (Written while the tree was 3.0; no check here is about 3.0 as published.)
  *
- *   stale  (upgrade#1) Fuel 3.0 installed; 3.1 published while an edge still has 3.0's food.js and sync.js: the 3.1
- *          install is refused and fuel-v1 stays as it was; a start meanwhile gets the 3.1 page under 3.0's worker:
+ *   stale  (upgrade#1) Fuel R0 installed; R1 published while an edge still has R0's food.js and sync.js: the R1
+ *          install is refused and R0's cache stays as it was; a start meanwhile gets the R1 page under R0's worker:
  *          fuel.js starts without the refused files (not stored), and the top line says part of Fuel did not load;
- *          once the edge is right 3.1 installs whole and starts whole, also with no signal.
- *   page   (upgrade#2) 3.1 installed whole; a start that gets 3.0's page from a stale edge runs the stored 3.1 page.
+ *          once the edge is right R1 installs whole and starts whole, also with no signal.
+ *   page   (upgrade#2) R1 installed whole; a start that gets R0's page from a stale edge runs the stored R1 page.
  *   db     (upgrade#3) the food list rebuilt the old way (?db= moved by hand, no new release): the install under the
- *          same cache name fails on the barcode reader's wasm file; fuel-v1 stays as it was, entry for entry and byte
- *          for byte (no food.js asking for a list that is not stored), and Fuel starts with no signal.
- *   half   (upgrade#4) a 3.1 install stopped during its downloads leaves no cache at all; with a cache whose install
- *          did not finish (put by hand), a 3.2 page without fuel.js starts the whole 3.0, never that one; the next
+ *          same cache name fails on the barcode reader's wasm file; R0's cache stays as it was, entry for entry and
+ *          byte for byte (no food.js asking for a list that is not stored), and Fuel starts with no signal.
+ *   half   (upgrade#4) an R1 install stopped during its downloads leaves no cache at all; with a cache whose install
+ *          did not finish (put by hand), an R2 page without fuel.js starts the whole R0, never that one; the next
  *          install of another release deletes it, even when that install fails.
- *   sync   (code review, not checked) the 3.1 page whose fuel.js fails but whose sync.js ran: the rescue starts 3.0
- *          without running a second sync module; when sync.js failed too, 3.0's sync.js is run.
- *   preload (round 4, rel#4) 3.0 installed, a 3.1 install that failed (its fetches leave the 3.1 page in the HTTP
- *          cache), every worker stopped over CDP, a start with no signal: the stored 3.0 page runs whole. The sealed
+ *   sync   (code review, not checked) the R1 page whose fuel.js fails but whose sync.js ran: the rescue starts R0
+ *          without running a second sync module; when sync.js failed too, R0's sync.js is run.
+ *   preload (round 4, rel#4) R0 installed, an R1 install that failed (its fetches leave the R1 page in the HTTP
+ *          cache), every worker stopped over CDP, a start with no signal: the stored R0 page runs whole. The sealed
  *          browser runs without Chromium's ServiceWorkerAutoPreload, which would answer that start from the HTTP cache.
  *   line   (round 4, rel#5) the line at the top ("Part of Fuel did not load"), at 390 and 320 px, dark and light, with
  *          an iPhone's status bar emulated (47 px), with a script missing, without fuel.css, and without any
  *          stylesheet: its text starts below the status bar, it lies over nothing, and the top bar starts below it.
  *          Screenshots go to --shots (default: a new temporary folder, named in the output).
  * On every phone with a worker no worker file is installed twice (upgrade#5).
- *   --tree=DIR   the folder to serve as 3.0. Default: the repo this file is in (the working tree).
+ *   --tree=DIR   the folder to serve as R0 (its own release is read from it). Default: the repo this file is in (the working tree).
  * Prints one PASS or FAIL line per check; exit code 1 when a check failed. No server or browser is left running.
  */
 'use strict';
@@ -44,6 +46,9 @@ const F = require('./fuel-common');
 const args = F.args();
 const PORT = Number(args.port) || 8962;
 const TREE = args.tree ? path.resolve(String(args.tree)) : lib.REPO;
+// The releases: R0 is the tree's own (VERSION in fuel/fuel.js; overload.js says the same), R1 and R2 the two after it,
+// made from it with bump.sh.
+const R0 = lib.treeRelease(TREE, 'fuel'), R1 = lib.releaseAfter(R0, 1), R2 = lib.releaseAfter(R0, 2);
 const ONLY = args.only ? String(args.only) : '';
 const run = F.runner('fuel-release');
 const { need, same } = run;
@@ -82,11 +87,11 @@ const brief = (f) => (f ? JSON.stringify({ started: f.started, food: f.food, ver
   const site = await lib.startSite(PORT);
   const browser = await lib.launch({ sealed: true });
   const phones = [];
-  const base = lib.markRelease(lib.copyTree(TREE), '3.0');
-  const s31 = lib.markRelease(lib.nextRelease(TREE, '3.1'), '3.1');
-  const s32 = lib.markRelease(lib.nextRelease(s31, '3.2'), '3.2');
-  const C30 = cacheOf(base), C31 = cacheOf(s31), C32 = cacheOf(s32);
-  console.log('# 3.0 tree: ' + TREE + (TREE === lib.REPO ? ' (the working tree)' : ' (a copy)') + '; caches ' + [C30, C31, C32].join(', ') + '; port ' + PORT);
+  const base = lib.markRelease(lib.copyTree(TREE), R0);
+  const s1 = lib.markRelease(lib.nextRelease(TREE, R1), R1);
+  const s2 = lib.markRelease(lib.nextRelease(s1, R2), R2);
+  const C0 = cacheOf(base), C1 = cacheOf(s1), C2 = cacheOf(s2);
+  console.log('# ' + R0 + ' tree: ' + TREE + (TREE === lib.REPO ? ' (the working tree)' : ' (a copy)') + '; caches ' + [C0, C1, C2].join(', ') + '; port ' + PORT);
   const DONE = site.at(SUB + 'installed');
   const fuelState = F.fuelStateFrom(fx.state);
 
@@ -149,72 +154,72 @@ const brief = (f) => (f ? JSON.stringify({ started: f.started, food: f.food, ver
 
   try {
     // =====================================================================
-    // stale: 3.1 published while an edge still has 3.0's food.js and sync.js
+    // stale: R1 published while an edge still has R0's food.js and sync.js
     // =====================================================================
     if (!ONLY || ONLY === 'stale') {
-      const L = 'stale file, 3.0 -> 3.1';
+      const L = 'stale file, ' + R0 + ' -> ' + R1;
       const STALE = ['fuel/food.js', 'fuel/sync.js'];
       const phone = await makePhone();
-      let ok = await run.step(L, 'set-up: Fuel 3.0 installed under its own worker', async () => {
-        await install(phone, base, C30, N);
+      let ok = await run.step(L, 'set-up: Fuel ' + R0 + ' installed under its own worker', async () => {
+        await install(phone, base, C0, N);
         const r = await start(phone);
         await r.page.close();
-        need(whole(r.facts, '3.0'), brief(r.facts));
-        return C30 + ', 3.0 whole';
+        need(whole(r.facts, R0), brief(r.facts));
+        return C0 + ', ' + R0 + ' whole';
       });
       if (ok) {
-        await run.step(L, 'the install ended with the entry "installed", which says 3.0 (upgrade#4)', async () => {
+        await run.step(L, 'the install ended with the entry "installed", which says ' + R0 + ' (upgrade#4)', async () => {
           const p = await outside(phone);
-          const said = await lib.cacheText(p, C30, DONE);
+          const said = await lib.cacheText(p, C0, DONE);
           await p.close();
-          need(said === '3.0', 'the entry "installed" says ' + said);
-          return 'in ' + C30;
+          need(said === R0, 'the entry "installed" says ' + said);
+          return 'in ' + C0;
         });
-        site.root = s31;
+        site.root = s1;
         site.rules.push({ test: (rel) => STALE.includes(rel), root: base });
-        ok = await run.step(L, 'the 3.1 install that gets 3.0\'s food.js and sync.js is refused; ' + C30 + ' stays as it was', async () => {
+        ok = await run.step(L, 'the ' + R1 + ' install that gets ' + R0 + '\'s food.js and sync.js is refused; ' + C0 + ' stays as it was', async () => {
           const probe = await outside(phone);
-          const before = (await lib.cachesOf(probe))[C30].slice().sort();
+          const before = (await lib.cachesOf(probe))[C0].slice().sort();
           await probe.close();
           const { out, page } = await update(phone);
           const cs = await lib.cachesOf(page);
           await page.close();
-          need(out === 'redundant', 'the 3.1 worker ended as: ' + out);
-          need(!cs[C31] && JSON.stringify((cs[C30] || []).slice().sort()) === JSON.stringify(before), 'caches: ' + JSON.stringify(counts(cs)));
-          return 'the 3.1 worker ended as ' + out + '; ' + C30 + ' unchanged (' + before.length + ' entries)';
+          need(out === 'redundant', 'the ' + R1 + ' worker ended as: ' + out);
+          need(!cs[C1] && JSON.stringify((cs[C0] || []).slice().sort()) === JSON.stringify(before), 'caches: ' + JSON.stringify(counts(cs)));
+          return 'the ' + R1 + ' worker ended as ' + out + '; ' + C0 + ' unchanged (' + before.length + ' entries)';
         });
-        await run.step(L, 'meanwhile the 3.1 page runs under 3.0\'s worker without the refused files, says part of Fuel did not load, and nothing is stored under their 3.1 names', async () => {
+        await run.step(L, 'meanwhile the ' + R1 + ' page runs under ' + R0 + '\'s worker without the refused files, says part of Fuel did not load, and nothing is stored under their ' + R1 + ' names', async () => {
           const r = await start(phone, { mainOnly: true });
-          const kept = await Promise.all(STALE.map((f) => lib.cacheText(r.page, C30, site.at(f + '?v=3.1'))));
+          const kept = await Promise.all(STALE.map((f) => lib.cacheText(r.page, C0, site.at(f + '?v=' + R1))));
           await r.page.close();
           const f = r.facts;
-          need(f && f.started && f.versions.join() === '3.1' && f.rel['fuel/fuel.js'] === '3.1', 'the page that ran: ' + brief(f));
+          need(f && f.started && f.versions.join() === R1 && f.rel['fuel/fuel.js'] === R1, 'the page that ran: ' + brief(f));
           need(!f.food && f.rel['fuel/food.js'] === undefined, 'a refused file ran: ' + brief(f));
           need(f.plain === SCRIPT_LOST, 'the line at the top says: ' + f.plain);
-          need(kept.every((t) => t === null), 'stored under a 3.1 name: ' + STALE.filter((x, i) => kept[i] !== null).join(', '));
-          return 'fuel.js 3.1 started without food.js and sync.js; "' + f.plain.slice(0, 55) + '…"';
+          need(kept.every((t) => t === null), 'stored under a ' + R1 + ' name: ' + STALE.filter((x, i) => kept[i] !== null).join(', '));
+          return 'fuel.js ' + R1 + ' started without food.js and sync.js; "' + f.plain.slice(0, 55) + '…"';
         });
         site.rules.length = 0;
-        ok = ok && await run.step(L, 'the edge right again: the next start installs 3.1 (' + C31 + '), with 3.1\'s food.js and sync.js', async () => {
+        ok = ok && await run.step(L, 'the edge right again: the next start installs ' + R1 + ' (' + C1 + '), with ' + R1 + '\'s food.js and sync.js', async () => {
           const r = await start(phone, { mainOnly: true });
-          const cs = await lib.until(async () => { const c = await lib.cachesOf(r.page); return c[C31] && !c[C30] ? c : null; }, 40000);
+          const cs = await lib.until(async () => { const c = await lib.cachesOf(r.page); return c[C1] && !c[C0] ? c : null; }, 40000);
           await r.page.close().catch(() => {});
-          need(cs, 'no ' + C31 + ' after 40 s');
+          need(cs, 'no ' + C1 + ' after 40 s');
           const p = await outside(phone);
-          const got = await Promise.all(STALE.map((x) => lib.cacheText(p, C31, site.at(x + '?v=3.1'))));
+          const got = await Promise.all(STALE.map((x) => lib.cacheText(p, C1, site.at(x + '?v=' + R1))));
           await p.close();
-          const wrong = STALE.filter((x, i) => got[i] !== read(s31, x));
-          need(!wrong.length, 'not 3.1\'s in ' + C31 + ': ' + wrong.join(', '));
-          return Object.keys(cs).join(', ') + '; food.js and sync.js are 3.1\'s';
+          const wrong = STALE.filter((x, i) => got[i] !== read(s1, x));
+          need(!wrong.length, 'not ' + R1 + '\'s in ' + C1 + ': ' + wrong.join(', '));
+          return Object.keys(cs).join(', ') + '; food.js and sync.js are ' + R1 + '\'s';
         });
         if (ok) {
-          await run.step(L, 'Fuel 3.1 starts whole, with signal and with none', async () => {
+          await run.step(L, 'Fuel ' + R1 + ' starts whole, with signal and with none', async () => {
             const on = await startAndClose(phone);
             site.cut();
             let off;
             try { off = await startAndClose(phone); } finally { site.down = false; }
-            need(whole(on, '3.1') && whole(off, '3.1'), 'with signal ' + brief(on) + '; with none ' + brief(off));
-            return 'every marked file and stylesheet 3.1\'s, both times';
+            need(whole(on, R1) && whole(off, R1), 'with signal ' + brief(on) + '; with none ' + brief(off));
+            return 'every marked file and stylesheet ' + R1 + '\'s, both times';
           });
         }
       }
@@ -224,29 +229,29 @@ const brief = (f) => (f ? JSON.stringify({ started: f.started, food: f.food, ver
     }
 
     // =====================================================================
-    // page: 3.1 installed; an edge with the previous release's page
+    // page: R1 installed; an edge with the previous release's page
     // =====================================================================
     if (!ONLY || ONLY === 'page') {
       const L = 'stale page';
       const phone = await makePhone();
-      const ok = await run.step(L, 'set-up: Fuel 3.0 installed, then 3.1 takes over whole (' + C31 + ')', async () => {
-        await install(phone, base, C30, N);
-        site.root = s31;
+      const ok = await run.step(L, 'set-up: Fuel ' + R0 + ' installed, then ' + R1 + ' takes over whole (' + C1 + ')', async () => {
+        await install(phone, base, C0, N);
+        site.root = s1;
         const { out, page } = await update(phone);
-        const cs = await lib.until(async () => { const c = await lib.cachesOf(page); return c[C31] && !c[C30] ? c : null; }, 30000);
+        const cs = await lib.until(async () => { const c = await lib.cachesOf(page); return c[C1] && !c[C0] ? c : null; }, 30000);
         await page.close();
-        need(out === 'activated' && cs, 'the 3.1 worker ended as ' + out);
+        need(out === 'activated' && cs, 'the ' + R1 + ' worker ended as ' + out);
         const f = await startAndClose(phone);
-        need(whole(f, '3.1'), brief(f));
-        return Object.keys(cs).join(', ') + '; 3.1 whole';
+        need(whole(f, R1), brief(f));
+        return Object.keys(cs).join(', ') + '; ' + R1 + ' whole';
       });
       if (ok) {
-        await run.step(L, 'a start that gets 3.0\'s page from a stale edge runs the stored 3.1 page, whole', async () => {
+        await run.step(L, 'a start that gets ' + R0 + '\'s page from a stale edge runs the stored ' + R1 + ' page, whole', async () => {
           site.rules.push({ test: (rel) => rel === SUB + 'index.html', root: base });
           let f;
           try { f = await startAndClose(phone); } finally { site.rules.length = 0; }
-          need(whole(f, '3.1'), 'the page that ran: ' + brief(f));
-          return 'Fuel 3.1 started; the server had handed out 3.0\'s page';
+          need(whole(f, R1), 'the page that ran: ' + brief(f));
+          return 'Fuel ' + R1 + ' started; the server had handed out ' + R0 + '\'s page';
         });
       }
       site.rules.length = 0; site.down = false;
@@ -261,37 +266,39 @@ const brief = (f) => (f ? JSON.stringify({ started: f.started, food: f.food, ver
       const L = 'food list, same cache name';
       const edited = lib.copyTree(base);
       fs.writeFileSync(path.join(edited, 'data/foods.json'), read(base, 'data/foods.json').replace(/\s*$/, '\n\n'));
-      for (const f of ['fuel/food.js', 'fuel/sw.js']) fs.writeFileSync(path.join(edited, f), read(edited, f).split('foods.json?db=5').join('foods.json?db=6'));
+      // The food list's number, read from the tree's worker, moved on by one in both files that name it.
+      const DB = (/foods\.json\?db=(\d+)/.exec(read(base, 'fuel/sw.js')) || [])[1], DB_NEXT = String(Number(DB) + 1);
+      for (const f of ['fuel/food.js', 'fuel/sw.js']) fs.writeFileSync(path.join(edited, f), read(edited, f).split('foods.json?db=' + DB).join('foods.json?db=' + DB_NEXT));
       const phone = await makePhone();
-      const ok = await run.step(L, 'set-up: Fuel 3.0 installed (' + C30 + '); the server then has ?db=6 in fuel/food.js and fuel/sw.js, the cache name unchanged', async () => {
-        await install(phone, base, C30, N);
-        need(cacheOf(edited) === C30 && /\?db=6/.test(read(edited, 'fuel/sw.js')), 'the edited tree is not what this check needs');
+      const ok = await run.step(L, 'set-up: Fuel ' + R0 + ' installed (' + C0 + '); the server then has ?db=' + DB_NEXT + ' in fuel/food.js and fuel/sw.js, the cache name unchanged', async () => {
+        await install(phone, base, C0, N);
+        need(DB && cacheOf(edited) === C0 && ['fuel/food.js', 'fuel/sw.js'].every((f) => read(edited, f).includes('foods.json?db=' + DB_NEXT) && !read(edited, f).includes('foods.json?db=' + DB + "'")), 'the edited tree is not what this check needs');
         return 'cache ' + cacheOf(edited) + ' in both';
       });
       if (ok) {
-        await run.step(L, 'its install fails (the barcode reader\'s wasm file does not arrive): ' + C30 + ' stays whole, and Fuel starts with no signal', async () => {
+        await run.step(L, 'its install fails (the barcode reader\'s wasm file does not arrive): ' + C0 + ' stays whole, and Fuel starts with no signal', async () => {
           site.root = edited;
           site.rules.push({ test: (rel) => rel === 'vendor/zxing/zxing_reader.wasm', drop: true });
-          const texts = (pg, list) => Promise.all(list.map((u) => lib.cacheText(pg, C30, u)));
+          const texts = (pg, list) => Promise.all(list.map((u) => lib.cacheText(pg, C0, u)));
           const probe = await outside(phone);
-          const was = (await lib.cachesOf(probe))[C30].slice().sort();
+          const was = (await lib.cachesOf(probe))[C0].slice().sort();
           const wasTexts = await texts(probe, was);
           await probe.close();
           const { out, page } = await update(phone);
           const cs = await lib.cachesOf(page);
-          const said = await lib.cacheText(page, C30, DONE);
+          const said = await lib.cacheText(page, C0, DONE);
           const nowTexts = await texts(page, was);
           await page.close();
           site.rules.length = 0;
           need(out === 'redundant', 'the edited worker ended as: ' + out);
-          need(JSON.stringify((cs[C30] || []).slice().sort()) === JSON.stringify(was) && JSON.stringify(nowTexts) === JSON.stringify(wasTexts), C30 + ' changed: ' + (cs[C30] || []).filter((u) => !was.includes(u)).concat(was.filter((u, i) => nowTexts[i] !== wasTexts[i])).map((u) => u.replace(site.url, '')).join(', '));
-          const lacking = assetsOf(base).map((a) => new URL(a, site.at(SUB)).href).filter((u) => !(cs[C30] || []).includes(u));
-          need(cs[C30] && !lacking.length && said === '3.0', 'caches: ' + JSON.stringify(counts(cs)) + '; lacking ' + lacking.join(', ') + '; "installed" says ' + said);
+          need(JSON.stringify((cs[C0] || []).slice().sort()) === JSON.stringify(was) && JSON.stringify(nowTexts) === JSON.stringify(wasTexts), C0 + ' changed: ' + (cs[C0] || []).filter((u) => !was.includes(u)).concat(was.filter((u, i) => nowTexts[i] !== wasTexts[i])).map((u) => u.replace(site.url, '')).join(', '));
+          const lacking = assetsOf(base).map((a) => new URL(a, site.at(SUB)).href).filter((u) => !(cs[C0] || []).includes(u));
+          need(cs[C0] && !lacking.length && said === R0, 'caches: ' + JSON.stringify(counts(cs)) + '; lacking ' + lacking.join(', ') + '; "installed" says ' + said);
           site.cut();
           let off;
           try { off = await startAndClose(phone); } finally { site.down = false; }
-          need(whole(off, '3.0'), 'with no signal: ' + brief(off));
-          return 'the edited worker ended as ' + out + '; ' + C30 + ' whole; Fuel 3.0 starts with no signal';
+          need(whole(off, R0), 'with no signal: ' + brief(off));
+          return 'the edited worker ended as ' + out + '; ' + C0 + ' whole; Fuel ' + R0 + ' starts with no signal';
         });
       }
       site.rules.length = 0; site.down = false;
@@ -300,24 +307,24 @@ const brief = (f) => (f ? JSON.stringify({ started: f.started, food: f.food, ver
     }
 
     // =====================================================================
-    // half: a 3.1 install cut off half way
+    // half: an R1 install cut off half way
     // =====================================================================
     if (!ONLY || ONLY === 'half') {
       const L = 'install cut off';
       const phone = await makePhone();
       const FAST = ['fuel/fuel.js', 'fuel/backup.js'];
-      let ok = await run.step(L, 'set-up: Fuel 3.0 installed (' + C30 + ')', async () => {
-        await install(phone, base, C30, N);
-        return C30;
+      let ok = await run.step(L, 'set-up: Fuel ' + R0 + ' installed (' + C0 + ')', async () => {
+        await install(phone, base, C0, N);
+        return C0;
       });
       if (ok) {
-        await run.step(L, 'a 3.1 install stopped during its downloads (every worker stopped, as when the app goes to the background) leaves no cache: nothing is stored before every file has arrived', async () => {
-          site.root = s31;
+        await run.step(L, 'a ' + R1 + ' install stopped during its downloads (every worker stopped, as when the app goes to the background) leaves no cache: nothing is stored before every file has arrived', async () => {
+          site.root = s1;
           site.log.length = 0;
           site.rules.push({ test: (rel) => rel !== SUB + 'sw.js' && !FAST.includes(rel), delay: 6000 });
           const p = await outside(phone);
           p.evaluate(() => navigator.serviceWorker.getRegistration('/overload/fuel/').then((r) => r.update())).catch(() => {});
-          const asked = await lib.until(() => FAST.every((f) => site.log.includes('/overload/' + f + '?v=3.1')), 15000, 100);
+          const asked = await lib.until(() => FAST.every((f) => site.log.includes('/overload/' + f + '?v=' + R1)), 15000, 100);
           await sleep(1000);   // they have arrived; the others are still on their way
           await phone.workers.cdp.send('ServiceWorker.stopAllWorkers');
           await sleep(7000);
@@ -325,54 +332,54 @@ const brief = (f) => (f ? JSON.stringify({ started: f.started, food: f.food, ver
           const cs = await lib.cachesOf(p);
           await p.close();
           need(asked, 'the install never asked for ' + FAST.join(' and '));
-          need(cs[C30] && !cs[C31], 'caches: ' + JSON.stringify(counts(cs)));
+          need(cs[C0] && !cs[C1], 'caches: ' + JSON.stringify(counts(cs)));
           return 'caches: ' + JSON.stringify(counts(cs));
         });
       }
       if (ok) {
         // What an install stopped while storing (or a worker that stored as it downloaded) leaves behind.
-        ok = await run.step(L, 'set-up: a cache whose install did not finish (' + C31 + ': five of 3.1\'s entries, no "installed")', async () => {
-          const half = [['', 'fuel/index.html'], ['index.html', 'fuel/index.html'], ['fuel.css?v=3.1', 'fuel/fuel.css'], ['backup.js?v=3.1', 'fuel/backup.js'], ['fuel.js?v=3.1', 'fuel/fuel.js']];
+        ok = await run.step(L, 'set-up: a cache whose install did not finish (' + C1 + ': five of ' + R1 + '\'s entries, no "installed")', async () => {
+          const half = [['', 'fuel/index.html'], ['index.html', 'fuel/index.html'], ['fuel.css?v=' + R1, 'fuel/fuel.css'], ['backup.js?v=' + R1, 'fuel/backup.js'], ['fuel.js?v=' + R1, 'fuel/fuel.js']];
           const p = await outside(phone);
           await p.evaluate(async ([cache, list]) => { await caches.delete(cache); const c = await caches.open(cache); for (const e of list) await c.put(e.url, new Response(e.body, { headers: { 'Content-Type': e.type } })); },
-            [C31, half.map(([a, f]) => ({ url: site.at(SUB + a), body: read(s31, f), type: /\.html$/.test(f) ? 'text/html' : /\.css$/.test(f) ? 'text/css' : 'text/javascript' }))]);
+            [C1, half.map(([a, f]) => ({ url: site.at(SUB + a), body: read(s1, f), type: /\.html$/.test(f) ? 'text/html' : /\.css$/.test(f) ? 'text/css' : 'text/javascript' }))]);
           const cs = await lib.cachesOf(p);
           await p.close();
-          need(cs[C31] && cs[C31].length === half.length, 'caches: ' + JSON.stringify(counts(cs)));
+          need(cs[C1] && cs[C1].length === half.length, 'caches: ' + JSON.stringify(counts(cs)));
           return JSON.stringify(counts(cs));
         });
       }
       if (ok) {
-        await run.step(L, '3.2 published, its page arrives without fuel.js: the rescue starts the whole 3.0, not the half 3.1', async () => {
-          site.root = s32;
+        await run.step(L, R2 + ' published, its page arrives without fuel.js: the rescue starts the whole ' + R0 + ', not the half ' + R1, async () => {
+          site.root = s2;
           site.rules.push({ test: (rel) => rel === SUB + 'fuel.js' || rel === SUB + 'sw.js', drop: true });
           let f;
           try { f = await startAndClose(phone); } finally { site.rules.length = 0; }
-          need(f && f.started && f.food && f.rel['fuel/fuel.js'] === '3.0' && !Object.values(f.rel).includes('3.1'), 'the page that ran: ' + brief(f));
-          return 'fuel.js ran from the stored 3.0; no file of the half 3.1';
+          need(f && f.started && f.food && f.rel['fuel/fuel.js'] === R0 && !Object.values(f.rel).includes(R1), 'the page that ran: ' + brief(f));
+          return 'fuel.js ran from the stored ' + R0 + '; no file of the half ' + R1;
         });
-        await run.step(L, 'the 3.2 install starts by deleting the half ' + C31 + ', and when it fails it leaves ' + C30 + ' alone', async () => {
-          site.root = s32;
+        await run.step(L, 'the ' + R2 + ' install starts by deleting the half ' + C1 + ', and when it fails it leaves ' + C0 + ' alone', async () => {
+          site.root = s2;
           site.rules.push({ test: (rel) => rel === 'vendor/zxing/zxing_reader.wasm', drop: true });
           const { out, page } = await update(phone);
           const cs = await lib.cachesOf(page);
           await page.close();
           site.rules.length = 0;
-          need(out === 'redundant', 'the 3.2 worker ended as: ' + out);
-          same(Object.keys(cs).sort(), [C30], 'the caches');
-          return 'the 3.2 worker ended as ' + out + '; caches: ' + Object.keys(cs).join(', ');
+          need(out === 'redundant', 'the ' + R2 + ' worker ended as: ' + out);
+          same(Object.keys(cs).sort(), [C0], 'the caches');
+          return 'the ' + R2 + ' worker ended as ' + out + '; caches: ' + Object.keys(cs).join(', ');
         });
-        await run.step(L, 'good signal: 3.2 takes over (' + C32 + ' only), and starts whole with no signal', async () => {
-          site.root = s32;
+        await run.step(L, 'good signal: ' + R2 + ' takes over (' + C2 + ' only), and starts whole with no signal', async () => {
+          site.root = s2;
           const { out, page } = await update(phone);
-          const cs = await lib.until(async () => { const c = await lib.cachesOf(page); return c[C32] && Object.keys(c).length === 1 ? c : null; }, 30000);
+          const cs = await lib.until(async () => { const c = await lib.cachesOf(page); return c[C2] && Object.keys(c).length === 1 ? c : null; }, 30000);
           await page.close();
-          need(out === 'activated' && cs, 'the 3.2 worker ended as ' + out);
+          need(out === 'activated' && cs, 'the ' + R2 + ' worker ended as ' + out);
           site.cut();
           let off;
           try { off = await startAndClose(phone); } finally { site.down = false; }
-          need(whole(off, '3.2'), 'with no signal: ' + brief(off));
-          return Object.keys(cs).join(', ') + '; 3.2 whole with no signal';
+          need(whole(off, R2), 'with no signal: ' + brief(off));
+          return Object.keys(cs).join(', ') + '; ' + R2 + ' whole with no signal';
         });
       }
       site.rules.length = 0; site.down = false;
@@ -390,31 +397,31 @@ const brief = (f) => (f ? JSON.stringify({ started: f.started, food: f.food, ver
         const page = await phone.context.newPage();
         await page.goto(site.at(SUB + '__blank.html'));
         const files = lib.versionedFiles(base).filter((f) => f.startsWith(SUB) || f.startsWith('shared/'));
-        await page.evaluate(async ([list, at, done, cache]) => {
+        await page.evaluate(async ([list, at, done, cache, v]) => {
           const c = await caches.open(cache);
-          for (const e of list) await c.put(at + e.f + '?v=3.0', new Response(e.body, { headers: { 'Content-Type': /\.css$/.test(e.f) ? 'text/css' : 'text/javascript' } }));
-          await c.put(done, new Response('3.0'));
-        }, [files.map((f) => ({ f, body: f === SUB + 'sync.js' ? syncOf('3.0') : read(base, f) })), site.at(''), DONE, C30]);
+          for (const e of list) await c.put(at + e.f + '?v=' + v, new Response(e.body, { headers: { 'Content-Type': /\.css$/.test(e.f) ? 'text/css' : 'text/javascript' } }));
+          await c.put(done, new Response(v));
+        }, [files.map((f) => ({ f, body: f === SUB + 'sync.js' ? syncOf(R0) : read(base, f) })), site.at(''), DONE, C0, R0]);
         await page.close();
       };
       for (const [title, syncFails, want] of [
-        ['the 3.1 page whose fuel.js fails and whose sync.js ran: the rescue starts 3.0 and runs no second sync module', false, ['3.1']],
-        ['control: when sync.js failed too, the rescue runs 3.0\'s sync.js', true, ['3.0']]
+        ['the ' + R1 + ' page whose fuel.js fails and whose sync.js ran: the rescue starts ' + R0 + ' and runs no second sync module', false, [R1]],
+        ['control: when sync.js failed too, the rescue runs ' + R0 + '\'s sync.js', true, [R0]]
       ]) {
         await run.step(L, title, async () => {
           const phone = await makePhone({ serviceWorkers: 'block' });
           try {
-            site.root = s31;
+            site.root = s1;
             site.rules.length = 0;
             site.rules.push({ test: (rel) => rel === SUB + '__blank.html', body: '<!doctype html><title>blank</title>' });
             site.rules.push({ test: (rel) => rel === SUB + 'fuel.js', status: 503 });
-            site.rules.push(syncFails ? { test: (rel) => rel === SUB + 'sync.js', status: 503 } : { test: (rel) => rel === SUB + 'sync.js', body: syncOf('3.1') });
+            site.rules.push(syncFails ? { test: (rel) => rel === SUB + 'sync.js', status: 503 } : { test: (rel) => rel === SUB + 'sync.js', body: syncOf(R1) });
             await store(phone);
             const f = await startAndClose(phone);
-            need(f && f.started && f.food && f.rel['fuel/fuel.js'] === '3.0', 'the page that ran: ' + brief(f));
+            need(f && f.started && f.food && f.rel['fuel/fuel.js'] === R0, 'the page that ran: ' + brief(f));
             same(f.syncRuns, want, 'the sync modules that ran');
-            same(f.modules, syncFails ? 1 : 0, 'module scripts started from the stored 3.0');
-            return 'sync modules that ran: ' + f.syncRuns.join(', ') + '; ' + f.blobs + ' scripts from the stored 3.0';
+            same(f.modules, syncFails ? 1 : 0, 'module scripts started from the stored ' + R0);
+            return 'sync modules that ran: ' + f.syncRuns.join(', ') + '; ' + f.blobs + ' scripts from the stored ' + R0;
           } finally { site.rules.length = 0; await phone.close(); }
         });
       }
@@ -426,23 +433,23 @@ const brief = (f) => (f ? JSON.stringify({ started: f.started, food: f.food, ver
     if (!ONLY || ONLY === 'preload') {
       const L = 'a stopped worker, no signal';
       const phone = await makePhone();
-      const ok = await run.step(L, 'set-up: 3.0 installed (' + C30 + '); a 3.1 install that fails on one file (it leaves the 3.1 page in the HTTP cache)', async () => {
-        await install(phone, base, C30, assetsOf(base).length);
-        site.root = s31;
+      const ok = await run.step(L, 'set-up: ' + R0 + ' installed (' + C0 + '); a ' + R1 + ' install that fails on one file (it leaves the ' + R1 + ' page in the HTTP cache)', async () => {
+        await install(phone, base, C0, assetsOf(base).length);
+        site.root = s1;
         site.rules.push({ test: (rel) => rel === SUB + 'icon-512.png', status: 404 });
         const { out, page } = await update(phone);
         await page.close();
         site.rules.length = 0;
-        need(out === 'redundant', 'the 3.1 worker ended as: ' + out);
-        return 'the 3.1 worker ended as ' + out;
+        need(out === 'redundant', 'the ' + R1 + ' worker ended as: ' + out);
+        return 'the ' + R1 + ' worker ended as ' + out;
       });
       if (ok) {
-        await run.step(L, 'every worker stopped (as iOS does with an app in the background), then a start with no signal: the stored 3.0 page runs whole, not the 3.1 page from the HTTP cache (the sealed browser runs without ServiceWorkerAutoPreload: rel#4)', async () => {
+        await run.step(L, 'every worker stopped (as iOS does with an app in the background), then a start with no signal: the stored ' + R0 + ' page runs whole, not the ' + R1 + ' page from the HTTP cache (the sealed browser runs without ServiceWorkerAutoPreload: rel#4)', async () => {
           site.rules.push({ test: (rel) => /(^|\/)sw\.js$/.test(rel), drop: true });
           await phone.workers.cdp.send('ServiceWorker.stopAllWorkers');
           await sleep(3000);
           site.cut();
-          // An ordinary page, not lib.coldPage: that one skips the HTTP cache, where Chromium's preload finds the 3.1 page.
+          // An ordinary page, not lib.coldPage: that one skips the HTTP cache, where Chromium's preload finds the R1 page.
           const page = await phone.context.newPage();
           let f = null;
           try {
@@ -451,8 +458,8 @@ const brief = (f) => (f ? JSON.stringify({ started: f.started, food: f.food, ver
             await sleep(600);
             f = await facts(page);
           } finally { site.down = false; site.rules.length = 0; await page.close().catch(() => {}); }
-          need(whole(f, '3.0') && f.blobs === 0, 'the page that ran: ' + brief(f) + '; ' + (f ? f.blobs : '?') + ' scripts run by the rescue');
-          return '3.0 whole from ' + C30 + ', no rescue';
+          need(whole(f, R0) && f.blobs === 0, 'the page that ran: ' + brief(f) + '; ' + (f ? f.blobs : '?') + ' scripts run by the rescue');
+          return R0 + ' whole from ' + C0 + ', no rescue';
         });
       }
       site.rules.length = 0; site.down = false;

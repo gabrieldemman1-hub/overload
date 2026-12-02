@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Fuel 3.0: bringing the food log across from Overload.
+/* Fuel: bringing the food log across from Overload.
  *
  *   node tests/fuel-import.js [--port=8422]
  *
@@ -23,6 +23,8 @@
  * backup of the result comes back exactly; with foods made, corrected or deleted in Fuel, Fuel's stay.
  * An entry id on two days arrives on both (H4); entries without an id keep the same made-up id when the
  * entries before them change, twins included, so a later copy does not add them again (H5).
+ * A copy that holds a day after today (a phone whose clock was ahead; 3.1 logs onto tomorrow) brings that day in like
+ * any other: the question counts it, it shows on Tomorrow, and the same copy again adds nothing.
  * Prints one PASS/FAIL line per check and exits 1 if anything failed.
  */
 'use strict';
@@ -863,6 +865,38 @@ async function checkImported(label, phone, page, from, old) {
       return D1 + ': ' + st.diary[D1].length + ' entries, ' + D2 + ': ' + st.diary[D2].length;
     });
     await p9.close();
+
+    // ---------------------------------------------------------------- a day after today in the copy
+    const plusDays = (key, k) => { const [y, m, d] = key.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + k)).toISOString().slice(0, 10); };
+    const TOMORROW = plusDays(TODAY, 1);
+    const ahead = (title, fn) => run.step('a day after today in the copy', title, fn);
+    const pA = await newPhone(browser, { clipboard: false });
+    await ahead('Paste from Overload (the box) with today and tomorrow: the question counts both days, tomorrow shows on Tomorrow, the same copy again adds nothing', async () => {
+      const e = (id, meal, name, kcal) => ({ id, food: null, meal, qty: null, unit: null, amt: '', name, brand: '', kcal, p: 10, c: 20, f: 5, at: NOW - 60000 + meal });
+      const AHEAD = { settings: { units: 'lb', theme: 'dark' }, food: { targets: { kcal: null, protein: null, carbs: null, fat: null }, foods: {}, meals: {} },
+        diary: { [TODAY]: [e('ahead0today1', 0, 'Toast', 210)], [TOMORROW]: [e('ahead0tmrw01', 1, 'Planned salad', 430)] }, deleted: { food: {} }, bodyweight: [] };
+      const text = F.foodText(F.payloadFrom(AHEAD, NOW - 30000), true);
+      const pg = await F.open(pA, server);
+      await pg.click('[data-action="fuel-fresh"]');
+      await pg.waitForSelector('.f-meal');
+      await submitText(pg, text);
+      const t = await F.toast(pg, /Brought in/);
+      const q = lastQuestion(pg), st = await F.stored(pg);
+      need(t === 'Brought in 2 entries on 2 days.' && q.includes('New here: 2 entries on 2 days'), 'the toast says "' + t + '"; the question: ' + q.replace(/\n/g, ' | '));
+      same(st.diary, AHEAD.diary, 'the diary');
+      await F.closeSheet(pg);
+      await F.gotoTomorrow(pg);
+      const got = await F.readDay(pg);
+      need(got.date === TOMORROW && got.entries === 1 && got.kcal === '430', 'Tomorrow shows ' + JSON.stringify(got).slice(0, 160));
+      const before = await F.storedText(pg);
+      await submitText(pg, text);
+      const msg = await importMsg(pg);
+      need(/^Nothing new/.test(msg) && (await F.storedText(pg)) === before, 'the same copy again: "' + msg + '"');
+      await F.closeSheet(pg);
+      F.assertClean(pA);
+      return t + ' ' + TOMORROW + ' on Tomorrow: ' + got.kcal + ' kcal';
+    });
+    await pA.close();
   } catch (e) {
     run.say(false, 'fuel-import', 'the run stopped', String((e && e.stack) || e).split('\n').slice(0, 3).join(' '));
   } finally {

@@ -1,4 +1,4 @@
-/* release 3.0 (bump.sh sets this line; the offline copy refuses the file when it names another release) */
+/* release 3.1 (bump.sh sets this line; the offline copy refuses the file when it names another release) */
 /* Fuel cloud sync (optional).
  *
  * Firebase Auth (email + password) and Firestore: the same project and the same account as Overload (the
@@ -307,6 +307,18 @@ function noteWrite(key, base, h, items, textOf, noted) {
   if (key === 'core') known.core = h; else known.days[key] = h;
   setParts(key, h, setText(hs));
 }
+// One document's entry in the note (its hash, parts and own writes) as it is now, and putting one back: for an
+// upload the server refuses (see push).
+function noteEntry(key) {
+  const copy = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));
+  return key === 'core' ? { h: known.core, p: copy(known.parts.core), o: copy(known.own.core) }
+    : { h: known.days[key], p: copy(known.parts.days[key]), o: copy(known.own.days[key]) };
+}
+function putNote(key, n) {
+  if (key === 'core') { known.core = n.h; known.parts.core = n.p || null; known.own.core = n.o || []; return; }
+  const put = (o, v) => { if (v === undefined) delete o[key]; else o[key] = v; };
+  put(known.days, n.h); put(known.parts.days, n.p); put(known.own.days, n.o);
+}
 
 // ---------------------------------------------------------------------------
 // Merging. Two phones can change the same data, and a phone that was offline can
@@ -465,8 +477,7 @@ async function push() {
   if (!user || !known || !h || h.unreadable) return;
   const s = h.state;
   const now = Date.now();
-  const ops = [];
-  const before = JSON.stringify(known);   // what the cloud held before this push, for rollback on failure
+  const ops = [];   // each with doc (its key in the note), prev (its note before this push) and h (what this push notes)
   // A document goes up only once the server's own copy of it has been taken in during this session (coreSeen,
   // daySeen): a copy from the offline cache can be weeks old, and this phone's whole copy sent over the
   // account's would undo on every phone what the others changed meanwhile. Until then the change waits here,
@@ -478,7 +489,7 @@ async function push() {
   if (ch !== known.core) {
     if (coreSeen) {
       const ref = metaRef(), base = notedHash('core'), core = JSON.parse(cj);
-      ops.push({ key: 'core', h: ch, run: (b) => b.set(ref, { core: cj, updatedAt: now, v: 1, base }) });
+      ops.push({ key: 'core', h: ch, doc: 'core', prev: noteEntry('core'), run: (b) => b.set(ref, { core: cj, updatedAt: now, v: 1, base }) });
       noteWrite('core', base, ch, coreItems(core), itemText, validParts('core') ? toSet(validParts('core').n) : null);
     } else wait = true;
   }
@@ -498,14 +509,14 @@ async function push() {
     if (known.days[date] === dh) return;
     if (!daySeen(date)) { wait = true; waitDays.add(date); return; }
     const ref = dayRef(date), base = notedHash(date), p = validParts(date);
-    ops.push({ key: date, h: dh, run: (b) => b.set(ref, { data: j, updatedAt: now, v: 1, base }) });
+    ops.push({ key: date, h: dh, doc: date, prev: noteEntry(date), run: (b) => b.set(ref, { data: j, updatedAt: now, v: 1, base }) });
     noteWrite(date, base, dh, entryItems(list), entryText, p ? toSet(p.n) : null);
   });
   // A day the cloud holds and this phone no longer has: he removed its last entry, or reset or restored.
   Object.keys(known.days).forEach((date) => {
     if (here[date]) return;
     if (isDay(date) && !daySeen(date)) { wait = true; waitDays.add(date); return; }
-    if (isDay(date)) { const ref = dayRef(date); ops.push({ run: (b) => b.delete(ref) }); }
+    if (isDay(date)) { const ref = dayRef(date); ops.push({ doc: date, prev: noteEntry(date), run: (b) => b.delete(ref) }); }
     delete known.days[date]; dropParts(date); dropOwn(date);
   });
   pruneOwn();
@@ -516,10 +527,19 @@ async function push() {
 
   // If a batch is rejected (rules, quota), forget that the cloud has it so the
   // next push sends it again. Sets are idempotent, so re-sending is harmless.
+  // Only the batch's own documents go back to what the note said before this push, and only while the note still says
+  // what this push wrote there. Before 3.1 the whole note went back: a copy of another document that the listeners took
+  // in from another phone while the batch was on its way then counted as changed here, and the next copy of it from
+  // that phone was merged as if this phone had changed it itself: its old value went up again, over that phone's
+  // newer change (tests/fuel-sync.js, run "waiting").
   const uid = user.uid;
-  const rollback = () => { if (known && user && known.uid === uid) { known = JSON.parse(before); saveKnown(); } };
   for (let i = 0; i < ops.length; i += BATCH_LIMIT) {
     const b = writeBatch(db), part = ops.slice(i, i + BATCH_LIMIT);
+    const rollback = () => {
+      if (!known || !user || known.uid !== uid) return;
+      part.forEach((op) => { if ((op.doc === 'core' ? known.core : known.days[op.doc]) === op.h) putNote(op.doc, op.prev); });
+      saveKnown();
+    };
     part.forEach((op) => op.run(b));
     inflight++; report();
     b.commit().then(() => {

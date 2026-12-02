@@ -1,12 +1,17 @@
 #!/usr/bin/env node
-/* Overload 3.0: handing the food log over to Fuel (the card "Food has moved to Fuel").
+/* Overload (since 3.0, at the tree's release): handing the food log over to Fuel (the card "Food has moved to Fuel").
  *
  *   node tests/train-handover.js [--port=8403]
  *
  * On the main v2.8 fixture, with a connector key and names outside Latin-1 added to it:
  *   - Copy my food log: the clipboard text decodes (gzip form; plain form with CompressionStream removed; and
  *     when the button is tapped before the text is ready) and holds the food data key by key: food, diary,
- *     deleted.food, units, theme, the latest weigh-in. No other setting, no exercises field, no connKey.
+ *     deleted.food, units, theme, the latest weigh-in. No other setting, no exercises field, no connKey. It
+ *     says it is from "Overload <release>", the tree's release (VERSION in overload.js, read by T.release()),
+ *     which must also be the release index.html loads its files under (its ?v=).
+ *   - The page is one release throughout: Settings' version line, every ?v= the page loads, and the release of
+ *     backup.js, connector.js and sync.js name the same one (so the release in the scripts cannot stay a release
+ *     behind while every ?v= moved on).
  *   - Save as a file: overload-food-YYYY-MM-DD.json, compact JSON, the same content.
  *   - What was copied when is noted in overload.backup; the saved data does not change.
  *   - The card leaves Today when hidden or done, and comes back when the old food copy changes afterwards
@@ -19,6 +24,7 @@
  */
 'use strict';
 const fs = require('fs');
+const path = require('path');
 const lib = require('./lib');
 const T = require('./train-common');
 
@@ -26,6 +32,10 @@ const args = T.args();
 const PORT = Number(args.port) || 8403;
 const run = T.runner('train-handover');
 const { need, same } = run;
+const FROM = 'Overload ' + T.release().version;   // what the payload says it is from: the tree's release
+// The release index.html loads its files under: its ?v= stamps, each once (sh bump.sh keeps them on one number).
+// FROM above is VERSION in overload.js, so this is what catches the release in the scripts left behind the page's.
+const PAGE_V = [...new Set([...fs.readFileSync(path.join(lib.REPO, 'index.html'), 'utf8').matchAll(/\?v=([^"'&#\s]*)/g)].map((m) => m[1]))];
 const SECRET = 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00';   // stands in for settings.connKey
 const NOTE = { uid: 'u1', core: 'h1abc.2s', workouts: { w1: 'h1.1' }, days: { '2026-11-20': 'h2.2', '2026-11-21': 'h3.3', '2026-01-01': 'h4.4' } };   // cloud sync's note, as v2.8 leaves it
 
@@ -83,7 +93,8 @@ async function logFoodAsV28(page) {
 // The payload against the saved data, key by key.
 function checkPayload(payload, json, state) {
   same(Object.keys(payload).sort(), ['bodyweight', 'deleted', 'diary', 'food', 'from', 'kind', 'madeAt', 'settings', 'v'], 'the payload\'s fields');
-  need(payload.kind === 'overload-food' && payload.v === 1 && payload.from === 'Overload 3.0', 'kind / v / from: ' + [payload.kind, payload.v, payload.from].join(' / '));
+  need(payload.kind === 'overload-food' && payload.v === 1 && payload.from === FROM, 'kind / v / from: ' + [payload.kind, payload.v, payload.from].join(' / ') + ', expected overload-food / 1 / ' + FROM);
+  need(PAGE_V.length === 1 && payload.from === 'Overload ' + PAGE_V[0], 'the payload is from ' + payload.from + ', but index.html loads its files under ?v=' + PAGE_V.join(', ?v='));
   need(typeof payload.madeAt === 'number' && payload.madeAt >= fx.meta.now && payload.madeAt < fx.meta.now + 36e5, 'madeAt is ' + payload.madeAt);
   need(!('exercises' in payload), 'the payload has an exercises field');
   same(Object.keys(payload.food).sort(), ['foods', 'meals', 'targets'], 'food');
@@ -254,6 +265,23 @@ async function mainFlow(browser, server) {
     await reload(page);
     need(await todayCard(page) === 1, 'the card did not come back');
     need(/1 day, 1 entry/.test(await T.text(page, '#handover .card')), 'the card reads: ' + (await T.text(page, '#handover .card')).slice(0, 200));
+  });
+  // The release the page reports (VERSION, in Settings and in the payload) against the release it was loaded as.
+  await step('Settings names the release the page is loaded as: every ?v= it loads, and the release of backup.js, connector.js and sync.js', async () => {
+    await lib.openTab(page, 'settings');
+    const seen = await page.evaluate(() => ({
+      shown: ((document.querySelector('#app p.version') || {}).textContent || '').trim(),
+      at: [...document.querySelectorAll('script[src], link[href]')].map((e) => (/\?v=([^&#]*)/.exec(e.getAttribute('src') || e.getAttribute('href')) || [])[1]).filter(Boolean),
+      backup: (window.__overloadBackup || {}).release || null, conn: (window.__overloadConn || {}).release || null }));
+    // sync.js does not run in tests (its Firebase files are on another host): its release is read from the file.
+    const sync = (/^\s*release: '([^']*)'/m.exec(fs.readFileSync(path.join(lib.REPO, 'sync.js'), 'utf8')) || [])[1] || null;
+    const v = (/^Overload · v(\S+)$/.exec(seen.shown) || [])[1];
+    need(v, 'Settings\' version line reads "' + seen.shown + '"');
+    need(seen.at.length >= 5, 'the page loaded ' + seen.at.length + ' files with ?v=');
+    same([...new Set(seen.at)], [v], 'the ?v= of the files the page loaded (Settings says v' + v + ')');
+    same(PAGE_V, [v], 'the ?v= in index.html (Settings says v' + v + ')');
+    same({ 'backup.js': seen.backup, 'connector.js': seen.conn, 'sync.js': sync }, { 'backup.js': v, 'connector.js': v, 'sync.js': v }, 'the release of each helper (Settings says v' + v + ')');
+    return 'v' + v + ': ' + seen.at.length + ' files at ?v=' + v + '; backup.js, connector.js and sync.js ' + v;
   });
 
   const problems = phone.problems();

@@ -8,6 +8,12 @@ under one number (`bump.sh` in the repo root sets it in both), but they are sepa
 "Fuel" is a working name: it is written in `index.html`, `manifest.webmanifest`, and once in `fuel.js`
 (`APP_NAME`).
 
+## Logging onto tomorrow
+
+On Today, tap › beside the day to go to Tomorrow, and log there as on any day: Add food, Quick add, a saved meal, a
+barcode or Copy today all go onto tomorrow, and a meal's menu on today has Copy to tomorrow. At midnight Tomorrow
+simply becomes Today; like a past day, it goes back to Today after 30 minutes away.
+
 ## Files
 
 | File | What |
@@ -229,14 +235,14 @@ hand-over in `moved`. A copy that is not newer than the last one brought in is s
 From the repo root, each with its own local server (`--port=` changes it):
 
 ```bash
-node tests/fuel-shell.js     # first start, a day of use, reload, the saved state's shape
+node tests/fuel-shell.js     # first start, a day of use, reload, the saved state's shape; logging onto tomorrow
 node tests/fuel-import.js    # every way in from Overload, second imports, malformed input
 node tests/fuel-guard.js     # Safari tab (with and without Fuel data), inside Overload, Home Screen app, a computer
-node tests/fuel-backup.js    # export and import, automatic copies, restore, unreadable data, storage full, the share sheet
+node tests/fuel-backup.js    # export and import, automatic copies, restore, unreadable data, storage full, the share sheet; a food on tomorrow
 node tests/fuel-records.js   # a star taken off and a correction deleted stay so: Paste, a Fuel backup, the first sign-in, two phones
 node tests/fuel-words.js     # Welcome, From Overload, the import sheet, Backup, Cloud sync and sign-out say what the app does
-node tests/fuel-trends.js    # Trends left open over midnight, or found in the morning, follows the date
-node tests/fuel-look.js      # Today's three macro cells at 320, 390 and 430 px; the cloud status, sheets as dialogs, field names, focus clear of the bars and of a sheet's footer and "Added" line, long names
+node tests/fuel-trends.js    # Trends left open over midnight, or found in the morning, follows the date; so does Today with tomorrow on screen
+node tests/fuel-look.js      # Today's three macro cells at 320, 390 and 430 px; the cloud status, sheets as dialogs, field names, focus clear of the bars and of a sheet's footer and "Added" line, long names; the day switcher on tomorrow
 node tests/fuel-host.js      # what the shell gives cloud sync, with a stand-in for sync.js
 node tests/fuel-update.js    # how the page takes a new offline worker, with stand-in workers
 node tests/fuel-rescue.js    # the start-up rescue in index.html, with stored copies put there by hand

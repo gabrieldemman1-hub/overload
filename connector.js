@@ -1,4 +1,4 @@
-/* release 3.0 (bump.sh sets this line; the offline copy refuses the file when it names another release) */
+/* release 3.1 (bump.sh sets this line; the offline copy refuses the file when it names another release) */
 /* Overload ↔ connector (connector/worker.js on Cloudflare): WHOOP sleep sync and push reminders.
  *
  * Loaded after overload.js; plugs in through window.__overloadConn (Settings cards, actions)
@@ -352,7 +352,7 @@
   // Hooks for overload.js
   // ---------------------------------------------------------------------------
   window.__overloadConn = {
-    release: '3.0',   // the release this file belongs to (bump.sh sets it): overload.js uses no connector of another release
+    release: '3.1',   // the release this file belongs to (bump.sh sets it): overload.js uses no connector of another release
     settingsCard() {
       if (url() && !cs.loading && Date.now() - cs.lastStatus > 60000) setTimeout(() => refreshStatus(), 0);
       if (cs.pushOn === null) checkPush().then(() => redrawCards());
