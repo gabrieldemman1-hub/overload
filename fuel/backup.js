@@ -1,4 +1,4 @@
-/* release 3.0 (bump.sh sets this line; the offline copy refuses the file when it names another release) */
+/* release 3.1 (bump.sh sets this line; the offline copy refuses the file when it names another release) */
 /* Fuel — automatic safety copies. (Fuel's own copy of Overload's backup.js: the two apps share one site, and in
  * an ordinary browser one storage, so each keeps its copies in a database of its own.)
  * The whole saved data is copied into IndexedDB, which is separate from (and much larger than) the space the app

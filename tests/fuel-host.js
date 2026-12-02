@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Fuel 3.0: the shell as the host of cloud sync (what fuel/sync.js is given, dev/notes/sync.md section 5).
+/* Fuel: the shell as the host of cloud sync (what fuel/sync.js is given, dev/notes/sync.md section 5).
  *
  *   node tests/fuel-host.js [--port=8425]
  *

@@ -1,20 +1,21 @@
 #!/usr/bin/env node
-/* Roll-back: data used by Overload 3.0 must load in v2.8 as v2.8 expects it.
+/* Roll-back: data used by the new Overload (the tree, 3.0 on) must load in v2.8 as v2.8 expects it.
  *
  *   node tests/train-rollback.js [--port=8405]
  *
  * v2.8 is taken from git (commit 3b17963) into a temporary folder and served on the same address as the new
  * app, one after the other, so both run on the same localStorage and IndexedDB, as on the phone when an
- * update is rolled back or has only half arrived.
- *   1. Main fixture. 3.0: the card on Today hidden, a setting changed, the food log copied. Then v2.8: starts
+ * update is rolled back or has only half arrived. The new app is the tree as it is: its release (below, NEW)
+ * is read from the tree (VERSION in overload.js, T.release()), and each start checks the page is that release.
+ *   1. Main fixture. NEW: the card on Today hidden, a setting changed, the food log copied. Then v2.8: starts
  *      without the "could not read the data" screen and writes back the same bytes; every tab draws; the
  *      three named food days, the add sheet, Today, Exercises, History and the chart are as in
  *      v28-facts.json; Settings draws; the note about the split survives a write by v2.8; the copy taken
- *      before the split is listed and Restore gives back exactly the fixture text. Then 3.0 again: starts,
+ *      before the split is listed and Restore gives back exactly the fixture text. Then NEW again: starts,
  *      and does not take the split copy a second time.
- *   2. Workout in progress. 3.0: one more set ticked. v2.8 resumes the workout with that set.
- *   3. After "Remove the old food log" in 3.0: v2.8 starts, shows an empty food day with the targets, saved
- *      meals and favourites still there. It logs a food, 3.0 removes the log again: each removal keeps a copy of
+ *   2. Workout in progress. NEW: one more set ticked. v2.8 resumes the workout with that set.
+ *   3. After "Remove the old food log" in NEW: v2.8 starts, shows an empty food day with the targets, saved
+ *      meals and favourites still there. It logs a food, NEW removes the log again: each removal keeps a copy of
  *      its own. v2.8 lists both and restores the log from the first.
  * Prints one PASS/FAIL line per check and exits 1 if anything failed.
  */
@@ -28,6 +29,7 @@ const run = T.runner('train-rollback');
 const { need, same } = run;
 const text = (page) => lib.readStorageText(page, lib.STATE_KEY);
 const V28_TABS = ['today', 'food', 'program', 'exercises', 'history', 'settings'];
+const NEW = T.release().version;   // the tree's release, e.g. '3.1'
 
 // One server at a time on the same port: the new app (the repo) or v2.8 (the extracted folder).
 let server = null;
@@ -56,7 +58,7 @@ async function readAddSheet(page) {
   await T.closeSheet(page);
   return got;
 }
-const errors = (name, phone) => { const p = phone.problems(); run.say(!p.length, name, 'no page errors, no console errors (3.0 and v2.8)', p.join(' | ').slice(0, 400)); if (phone.badResponses.length) run.say(false, name, 'no missing files', phone.badResponses.join(', ')); };
+const errors = (name, phone) => { const p = phone.problems(); run.say(!p.length, name, 'no page errors, no console errors (' + NEW + ' and v2.8)', p.join(' | ').slice(0, 400)); if (phone.badResponses.length) run.say(false, name, 'no missing files', phone.badResponses.join(', ')); };
 
 async function mainScenario(browser, v28) {
   const name = 'v28-state', fx = lib.loadFixture(name), facts = fx.facts, step = (title, fn) => run.step(name, title, fn);
@@ -64,8 +66,8 @@ async function mainScenario(browser, v28) {
   let used = null, split = null, firstCopy = null, page = null;
 
   await serve(lib.REPO);
-  await step('3.0: hide the card, change a setting, copy the food log', async () => {
-    page = await openV(phone, '3.0');
+  await step(NEW + ': hide the card, change a setting, copy the food log', async () => {
+    page = await openV(phone, NEW);
     firstCopy = await T.copy(page, 'before-split');
     need(firstCopy && firstCopy.text === fx.text, 'no split copy with the fixture text');
     await page.click('[data-action="handover-hide"]');
@@ -127,7 +129,7 @@ async function mainScenario(browser, v28) {
       await lib.openTab(page, 'settings');
       need((await T.text(page, '#app p.tiny.center')) === 'Overload · v2.8', 'the version line reads ' + (await T.text(page, '#app p.tiny.center')));
       need(await T.count(page, '[data-field="food-target"]') === 4, 'no food targets card');
-      need(await T.count(page, '[data-action="set-rir"][data-v="0"].on') === 1, 'the setting changed in 3.0 is not shown');
+      need(await T.count(page, '[data-action="set-rir"][data-v="0"].on') === 1, 'the setting changed in ' + NEW + ' is not shown');
       need(/Reminders/.test(await T.text(page, '#conn-cards')), 'the Reminders card is missing');
       await page.waitForSelector('[data-action="restore-copy"][data-id="before-split"]', { timeout: 5000 });
       const row = await page.evaluate(() => document.querySelector('[data-action="restore-copy"][data-id="before-split"]').closest('.copy-row').textContent.replace(/\s+/g, ' ').trim());
@@ -152,10 +154,10 @@ async function mainScenario(browser, v28) {
     await page.close();
 
     await serve(lib.REPO);
-    await step('3.0 again: starts, keeps the split copy as it was, and the copied food log still counts', async () => {
-      page = await openV(phone, '3.0');
-      need(await page.evaluate(() => window.__overload.state.v === 1 && !window.__overload.unreadable), '3.0 could not read the data');
-      need((await text(page)) === fx.text, '3.0 changed the stored text at its start');
+    await step(NEW + ' again: starts, keeps the split copy as it was, and the copied food log still counts', async () => {
+      page = await openV(phone, NEW);
+      need(await page.evaluate(() => window.__overload.state.v === 1 && !window.__overload.unreadable), NEW + ' could not read the data');
+      need((await text(page)) === fx.text, NEW + ' changed the stored text at its start');
       await lib.sleep(1200);
       const c = await T.copy(page, 'before-split', 0);
       need(c && c.at === firstCopy.at && c.text === fx.text, 'the split copy was written again or changed');
@@ -172,8 +174,8 @@ async function activeScenario(browser, v28) {
   const phone = await newPhone(browser, fx);
   let used = null, page = null;
   await serve(lib.REPO);
-  await step('3.0: tick the next set of the workout in progress', async () => {
-    page = await openV(phone, '3.0');
+  await step(NEW + ': tick the next set of the workout in progress', async () => {
+    page = await openV(phone, NEW);
     await T.copy(page, 'before-split');
     same((await T.readActive(page)).setsTicked, facts.active.setsTicked, 'the ticked sets at the start');
     await page.click('.ex-card:not(.compact) .check:not(.on):not(.small)');
@@ -204,8 +206,8 @@ async function removedScenario(browser, v28) {
   const phone = await newPhone(browser, fx);
   let used = null, page = null, first = null, second = null;
   await serve(lib.REPO);
-  await step('3.0: copy the food log, then remove the old food log', async () => {
-    page = await openV(phone, '3.0');
+  await step(NEW + ': copy the food log, then remove the old food log', async () => {
+    page = await openV(phone, NEW);
     await T.copy(page, 'before-split');
     await lib.openTab(page, 'settings');
     await page.click('[data-action="handover-copy"]'); await T.toast(page, /Food log copied/);
@@ -234,13 +236,13 @@ async function removedScenario(browser, v28) {
     same((await T.readHistory(page)).stats, facts.history.stats, 'History');
     return day.kcalLine + '; ' + JSON.stringify(sheet.groups);
   });
-  // v2.8 logs one food; 3.0 again: copied and removed a second time. Each removal keeps a copy of its own.
-  await step('v2.8 logs a food, 3.0 removes it again: two removal copies, the first still the whole log', async () => {
+  // v2.8 logs one food; the new app again: copied and removed a second time. Each removal keeps a copy of its own.
+  await step('v2.8 logs a food, ' + NEW + ' removes it again: two removal copies, the first still the whole log', async () => {
     await page.evaluate(() => { const O = window.__overload, d = O.lib.todayKey(); (O.state.diary[d] = O.state.diary[d] || []).push({ id: 'flip1', food: null, meal: 2, qty: null, unit: null, amt: '', name: 'Dinner logged in v2.8', brand: '', kcal: 650, p: 40, c: 60, f: 20, at: Date.now() }); O.save(); });
     const logged = await text(page);
     await page.close();
     await serve(lib.REPO);
-    page = await openV(phone, '3.0');
+    page = await openV(phone, NEW);
     await page.clock.runFor(60000);
     await lib.openTab(page, 'settings');
     await page.click('[data-action="handover-copy"]'); await T.toast(page, /Food log copied/);

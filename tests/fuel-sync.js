@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-/* Fuel 3.0: cloud sync (fuel/sync.js) against the fake Firebase in tests/fake-firebase/.
+/* Fuel: cloud sync (fuel/sync.js) against the fake Firebase in tests/fake-firebase/.
  *
- *   node tests/fuel-sync.js [--only=account|clipboard|returning|race|early|firstlink|lost|solo|rules] [--app=<folder>] [--port=8430]
+ *   node tests/fuel-sync.js [--only=account|clipboard|returning|race|early|firstlink|lost|waiting|solo|rules] [--app=<folder>] [--port=8430]
  *
  * What must hold (SPEC section 6; dev/notes/sync.md sections 4 and 7):
  *   - Fuel writes only users/{uid}/meta/fuel and users/{uid}/fuelDays/{date}. It never writes or deletes
@@ -49,16 +49,30 @@
  *     Screen keeps the first link still to be made, so a later tab without signal holds Reset back too.
  *   - A training app signed in to the same account at the same time (v2.8 in a storage of its own, and this
  *     tree's root app in the same storage as Fuel) is not affected by Fuel and does not affect it.
+ *   - A food logged on tomorrow (3.1) on Fuel's Today screen goes up as a day of its own (fuelDays/{tomorrow}), reaches
+ *     the second Fuel phone, which shows it on its Tomorrow, and that phone's food on tomorrow comes back; the training
+ *     apps beside them write nothing and Overload's documents stay byte for byte as they were.
+ *   - Run "waiting": a change made on a phone and not sent yet (its upload waits a second after the last save; here its
+ *     clock is stopped) survives another phone's copy getting there first (the loss Overload's workouts had): an
+ *     added, edited or deleted entry against the other phone's copy of that day; an entry on tomorrow when the other
+ *     phone makes tomorrow's document first; a target, the theme, a weigh-in, a corrected saved food, a renamed saved
+ *     meal and a deleted saved food against the other phone's core; and against its Reset and its Restore (which
+ *     deletes a day and puts an older copy of another). Only what the phone changed itself stays; the other phone's
+ *     changes stand too, and both phones and the account end the same. Also when the app was closed before the upload
+ *     and starts on its offline cache, or with that cache lost, and with a phone on the published release (taken from
+ *     git) writing first or resetting. An upload the server refuses puts back the note of its own documents only, so a
+ *     copy the listeners took in meanwhile does not go up again over the other phone's next change of it.
  *
  * How: every phone is a browser context with its own storage. The apps' files are answered from a folder on
  * disk by a Playwright route (nothing listens on the port), so a phone can be "offline" with its files
- * still there, as with a service worker. v2.8 is taken from git (commit 3b17963) into a temporary folder.
+ * still there, as with a service worker. v2.8 is taken from git (commit 3b17963) into a temporary folder, and so is
+ * the release published before this tree (lib.latestPublishedBefore, for run "waiting").
  * The three Firebase SDK files are the stand-ins of tests/fake-firebase/; no outside host is contacted.
  * Signing in and out, and the first logged food, go through Fuel's own screens. The other changes are made
  * in the app's state the way food.js makes them, followed by the app's own save(), which is all cloud sync
  * ever sees of a change.
  *
- *   --app=DIR   another folder to serve as 3.0 (default: the repo this file is in).
+ *   --app=DIR   another folder to serve as the tree's release (default: the repo this file is in).
  *
  * Prints one PASS or FAIL line per check; exit code 1 when a check failed.
  */
@@ -90,7 +104,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 const run = F.runner('fuel-sync');
 const { need, same } = run;
 const fx = lib.loadFixture('v28-state');
-const NOW = fx.meta.now, TODAY = fx.meta.today, YESTERDAY = '2026-11-20';
+const NOW = fx.meta.now, TODAY = fx.meta.today, YESTERDAY = '2026-11-20', TOMORROW = '2026-11-22';
 const COUNTS = fx.facts.counts;
 const DATES = Object.keys(fx.state.diary).sort();
 
@@ -179,8 +193,9 @@ async function openFuelEarly(phone) {
 
 // Lets the phones and the cloud come to rest: push timers fire (one second after a save), writes arrive, the
 // other phones' listeners run, and so on until nothing new is logged. False when they never stop.
-async function settle(world) {
-  const pages = () => world.phones.reduce((all, p) => all.concat(p.pages.filter((pg) => !pg.isClosed())), []);
+// only: move just these pages' clocks (the others' timers, their uploads among them, wait; their listeners still run).
+async function settle(world, only) {
+  const pages = () => (only || world.phones.reduce((all, p) => all.concat(p.pages), [])).filter((pg) => !pg.isClosed());
   let last = -1, quiet = 0;
   for (let i = 0; i < 40; i++) {
     for (const pg of pages()) await pg.clock.runFor(1100).catch(() => {});
@@ -193,6 +208,15 @@ async function settle(world) {
   return false;
 }
 async function rest(world, what) { need(await settle(world), 'the phones never stopped writing to each other ' + (what || '')); }
+// Stops a phone's clock, as tests/train-sync.js does: the app's timers wait (its upload goes a second after the last
+// save) until the clock is moved or resumed. Its listeners still run: the fake cloud uses no timers. The clock is per
+// context, so a page opened later has it stopped too. Asked again if that moment has passed under load.
+async function stopClock(page) {
+  for (let k = 0; ; k++) {
+    try { await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200)); return; }
+    catch (e) { if (k >= 5 || !/past/.test(String(e && e.message))) throw e; }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Reading the phones and the cloud
@@ -1009,6 +1033,32 @@ async function accountRun(browser, v28, setUpOnly) {
     need((await lib.readStorageText(V.app, lib.STATE_KEY)) === vNow && (await lib.readStorageText(t, lib.STATE_KEY)) === tNow, 'a training app\'s saved data changed');
     need((await F.live(b)).diary[TODAY].some((e) => e.id === 'fueltestnext1'), 'the other Fuel phone did not get the entry');
     return 'writes: ' + brief(ws);
+  });
+  await both('Fuel logs a food onto tomorrow on its Today screen: fuelDays/' + TOMORROW + ', the other Fuel phone shows it on Tomorrow and its own comes back; the training apps write nothing', async () => {
+    if (!t) throw new Error('the root app did not start');
+    const docs = overloadDocs(cloud), vNow = await lib.readStorageText(V.app, lib.STATE_KEY), tNow = await lib.readStorageText(t, lib.STATE_KEY);
+    const mark = cloud.mark();
+    await F.gotoTomorrow(a);
+    await F.quickAdd(a, 1, 'Planned on A', 420, 30, 40, 12);
+    await rest(world);
+    const ws = cloud.writes({ from: mark });
+    need(ws.some((w) => w.type === 'set' && w.path === FUEL_DAYS + '/' + TOMORROW && w.state === 'applied') && ws.every((w) => w.app === 'fuel' && w.who === 'A' && FUEL_PATH.test(w.path)), 'writes: ' + brief(ws));
+    const up = dayOfCloud(cloud, TOMORROW);
+    need(up && up.length === 1 && up[0].name === 'Planned on A' && up[0].kcal === 420, 'fuelDays/' + TOMORROW + ' holds ' + JSON.stringify(up));
+    same((await F.live(b)).diary[TOMORROW], (await F.live(a)).diary[TOMORROW], 'the other Fuel phone\'s tomorrow');
+    await F.gotoTomorrow(b);
+    const onB = await F.readDay(b);
+    need(onB.date === TOMORROW && onB.entries === 1 && onB.kcal === '420', 'the other phone\'s Tomorrow reads ' + JSON.stringify(onB).slice(0, 160));
+    await F.quickAdd(b, 3, 'Planned on B', 150, 5, 20, 5);
+    await rest(world);
+    const back = (await F.live(a)).diary[TOMORROW] || [];
+    // (In the order of the entries' times, which the phones' clocks give: A's runs ahead of B's here.)
+    need(back.map((e) => e.name).sort().join() === 'Planned on A,Planned on B' && dayOfCloud(cloud, TOMORROW).length === 2, 'A\'s tomorrow holds ' + JSON.stringify(back.map((e) => e.name)));
+    same(travels(await F.live(a)), travels(await F.live(b)), 'A against B');
+    need(overloadDocs(cloud) === docs, 'meta/state, workouts or foodDays changed');
+    need((await lib.readStorageText(V.app, lib.STATE_KEY)) === vNow && (await lib.readStorageText(t, lib.STATE_KEY)) === tNow, 'a training app\'s saved data changed');
+    need(cloud.writes({ from: mark }).every((w) => w.app === 'fuel' && FUEL_PATH.test(w.path)), 'someone else wrote: ' + brief(cloud.writes({ from: mark }).filter((w) => w.app !== 'fuel' || !FUEL_PATH.test(w.path))));
+    return 'writes: ' + brief(cloud.writes({ from: mark }));
   });
 
   await step('the whole run', 'no write or delete below meta/state, workouts or foodDays by Fuel; no page error on a Fuel phone', async () => {
@@ -1928,6 +1978,397 @@ async function lostAnswerRun(browser, docs) {
 }
 
 // ---------------------------------------------------------------------------
+// 6d. A change on this phone that is not sent yet when another phone's copy gets here first. A phone uploads a
+//     second after its last save. In that second Overload's sync lost the change: a workout finished then was
+//     dropped when another phone's Reset, Import or Restore deleted its document, or replaced by the older copy
+//     a Restore sent. Fuel merges each document item by item against the copy its note names (mergeItems,
+//     removeDay), so what this phone added, edited or deleted since that copy must stay, and reach the other
+//     phone and the account; what the other phone did stays too. B's clock is stopped before its change, so
+//     its upload waits while A's write, Reset or Restore lands and B's listeners take it in (tests/train-sync.js
+//     does the same); then B's clock runs again. Today, tomorrow (since 3.1 either phone can make its document),
+//     the core; a start on the offline cache with the change still unsent, and one with the cache lost; a phone on
+//     the published release writing first and resetting; and an upload of B's that the server refuses while A's
+//     copy arrives.
+// ---------------------------------------------------------------------------
+async function waitingRun(browser, docs) {
+  const world = v28Account(docs), { cloud } = world;
+  world.browser = browser;
+  const step = (title, fn) => run.step('not sent yet', title, fn);
+  const pub = lib.latestPublishedBefore(lib.treeRelease(TREE, 'fuel'));
+  const A = await makePhone(world, 'A', TREE), B = await makePhone(world, 'B', TREE);
+  let a = await openFuel(A); await signInAtWelcome(a); await rest(world);
+  let b = await openFuel(B); await signInAtWelcome(b); await rest(world);
+  let P = null, p = null;
+  const entry = (st, d, id) => ((st.diary || {})[d] || []).find((e) => e.id === id);
+  const kcalOf = (st, d, id) => (entry(st, d, id) || {}).kcal;
+  const named = (st, d, name) => ((st.diary || {})[d] || []).find((e) => e.name === name);
+  const dayIds = (st, d) => ids((st.diary || {})[d]).sort();
+  // The account and the phones, each as one state (the account: meta/fuel's core with fuelDays).
+  const everywhere = async (pages) => [['the account', coreAndDays(cloud)]].concat(await Promise.all((pages || [['A', a], ['B', b]]).map(async ([n, pg]) => [n, await F.live(pg)])));
+  const check = async (what, pages) => { for (const [name, st] of await everywhere(pages)) { const bad = what(st); need(!bad.length, name + ': ' + bad.join(', ')); } };
+  // Only A's clock runs (and those of the pages named): A's upload lands, every page is told of it, B's waits.
+  const lands = async (pages) => need(await settle(world, pages || [a]), 'A never came to rest');
+  const sentNothing = (who, mark) => { const ws = cloud.writes({ who, from: mark }); need(!ws.length, who + ' sent before its clock ran on: ' + brief(ws)); };
+  const goOn = async (pg) => { await pg.clock.resume(); await rest(world); };
+  const quietToast = (pg) => pg.evaluate(() => { const t = document.querySelector('#toast'); t.hidden = true; t.textContent = ''; });
+  const resetOn = async (pg) => {
+    await lib.openTab(pg, 'settings');
+    const asked = pg.dialogs.length;
+    await quietToast(pg);
+    await pg.click('[data-action="reset"]');
+    await F.toast(pg, /Reset/);
+    need(/is erased too\. Another phone signed in to this account does the same, except for what was logged or changed on it since it last synced: that comes back\./.test(pg.dialogs[asked] || ''), 'the question reads: ' + (pg.dialogs[asked] || '').replace(/\n+/g, ' | '));
+  };
+  // A copy of the phone's state without one day, as the copy "Before import" (an automatic copy from before that day had food).
+  const copyWithout = (pg, date) => pg.evaluate((d) => { const s = JSON.parse(JSON.stringify(window.__overload.state)); delete s.diary[d]; return window.__overloadBackup.take('import', JSON.stringify(s)); }, date);
+  const restoreOn = async (pg, id) => {
+    await lib.openTab(pg, 'food'); await lib.openTab(pg, 'settings');
+    const asked = pg.dialogs.length;
+    await quietToast(pg);
+    await pg.click('#safety-copies [data-action="restore-copy"][data-id="' + id + '"]', { timeout: 8000 });
+    await F.toast(pg, /Copy restored/);
+    need(/is replaced too\. Another phone signed in to this account does the same, except for what was logged or changed on it since it last synced: that comes back\./.test(pg.dialogs[asked] || ''), 'the question reads: ' + (pg.dialogs[asked] || '').replace(/\n+/g, ' | '));
+  };
+
+  // ---- a: A's copy of the same day ----
+  const T0 = fx.state.diary[TODAY], EDIT = T0[0].id, DEL = T0[1].id, kEdit = T0[0].kcal + 7;
+  const a1 = (st) => [
+    !entry(st, TODAY, 'fuelwaitB01') && 'B\'s new entry is not there',
+    kcalOf(st, TODAY, EDIT) !== kEdit && 'B\'s edited entry has ' + kcalOf(st, TODAY, EDIT) + ' kcal, not ' + kEdit,
+    entry(st, TODAY, DEL) && 'the entry B deleted is there',
+    !(st.deleted.food[DEL] > 0) && 'the entry B deleted has no deletion record',
+    !entry(st, TODAY, 'fuelwaitA01') && 'A\'s new entry is not there'
+  ].filter(Boolean);
+  await step('B adds, edits and deletes an entry of today, and its upload waits; A\'s copy of today, with an entry of A\'s, lands first: B keeps its three changes and takes A\'s entry', async () => {
+    await stopClock(b);
+    const mark = cloud.mark();
+    await addEntry(b, TODAY, 'fuelwaitB01', 'Waiting on B', 201);
+    await editEntry(b, TODAY, EDIT, kEdit);
+    await deleteEntry(b, TODAY, DEL);
+    await addEntry(a, TODAY, 'fuelwaitA01', 'Sent by A', 202);
+    await lands();
+    sentNothing('B', mark);
+    const up = dayOfCloud(cloud, TODAY);
+    need(ids(up).includes('fuelwaitA01') && ids(up).includes(DEL) && !ids(up).includes('fuelwaitB01'), 'this check needs A\'s copy of today in the account before B sends: ' + ids(up).join(' '));
+    const bad = a1(await F.live(b));
+    need(!bad.length, 'B: ' + bad.join(', '));
+    return 'the account holds A\'s copy; B holds its own three changes and A\'s entry, and has sent nothing';
+  });
+  await step('B\'s upload goes: its three changes and A\'s entry are on A, on B and in the account', async () => {
+    const mark = cloud.mark();
+    await goOn(b);
+    await check(a1);
+    same(travels(await F.live(a)), travels(await F.live(b)), 'A against B');
+    return 'writes: ' + brief(cloud.writes({ from: mark }));
+  });
+
+  // ---- a: tomorrow, whose document either phone can make ----
+  const a2 = (st) => [!entry(st, TOMORROW, 'fuelwaitB02') && 'B\'s entry on tomorrow is not there', !named(st, TOMORROW, 'Planned on A') && 'A\'s entry on tomorrow is not there'].filter(Boolean);
+  await step('both phones log onto tomorrow, which has no document yet; A\'s upload (Quick add on its Tomorrow) makes fuelDays/' + TOMORROW + ' while B\'s waits: B keeps its entry and takes A\'s', async () => {
+    need(!cloud.get(FUEL_DAYS + '/' + TOMORROW) && !(await F.live(b)).diary[TOMORROW], 'tomorrow already has a document or entries: this check needs none');
+    await stopClock(b);
+    const mark = cloud.mark();
+    await addEntry(b, TOMORROW, 'fuelwaitB02', 'Planned on B', 203);
+    await F.gotoTomorrow(a);
+    await F.quickAdd(a, 1, 'Planned on A', 204, 10, 20, 5);
+    await lands();
+    sentNothing('B', mark);
+    const up = dayOfCloud(cloud, TOMORROW) || [];
+    need(up.length === 1 && up[0].name === 'Planned on A', 'this check needs A\'s new day in the account before B sends: ' + JSON.stringify(up.map((e) => e.name)));
+    const bad = a2(await F.live(b));
+    need(!bad.length, 'B: ' + bad.join(', '));
+    return 'fuelDays/' + TOMORROW + ' made by A; B holds both entries and has sent nothing';
+  });
+  await step('B\'s upload goes: both entries on tomorrow are on A, on B and in the account', async () => {
+    const mark = cloud.mark();
+    await goOn(b);
+    await check(a2);
+    same(travels(await F.live(a)), travels(await F.live(b)), 'A against B');
+    return 'writes: ' + brief(cloud.writes({ from: mark }));
+  });
+
+  // ---- c: the core ----
+  const foods = Object.keys(fx.state.food.foods).filter((id) => !fx.state.food.foods[id].fav).sort();
+  const [X1, X2, X3] = [foods[7], foods[8], foods[9]], meals = Object.keys(fx.state.food.meals).sort(), M1 = meals[1], M2 = meals[2];
+  const c1 = (st) => [
+    st.food.targets.protein !== 177 && 'B\'s protein target is ' + st.food.targets.protein, st.settings.theme !== 'light' && 'B\'s theme is ' + st.settings.theme,
+    JSON.stringify(st.bodyweight) !== JSON.stringify([{ date: TODAY, weight: 181.2 }]) && 'B\'s weigh-in: ' + JSON.stringify(st.bodyweight),
+    !(st.food.foods[X1] && st.food.foods[X1].src === 'custom' && st.food.foods[X1].n.kcal === 555) && 'the food B corrected has ' + (st.food.foods[X1] && st.food.foods[X1].n.kcal),
+    !(st.food.meals[M2] && st.food.meals[M2].name === 'Renamed on B') && 'the meal B renamed is called ' + (st.food.meals[M2] && st.food.meals[M2].name),
+    st.food.foods[X2] && 'the food B deleted is there', !(st.deleted.foods[X2] > 0) && 'the food B deleted has no deletion record',
+    st.food.targets.kcal !== 2345 && 'A\'s calorie target is ' + st.food.targets.kcal,
+    st.food.meals[M1] && 'the meal A deleted is there', !(st.deleted.meals[M1] > 0) && 'the meal A deleted has no deletion record',
+    !(st.food.foods[X3] && st.food.foods[X3].src === 'custom' && st.food.foods[X3].n.kcal === 666) && 'the food A corrected has ' + (st.food.foods[X3] && st.food.foods[X3].n.kcal)
+  ].filter(Boolean);
+  await step('B changes a target and the theme, weighs in, corrects a saved food, renames a saved meal and deletes a saved food, and its upload waits; A\'s core, with another target, a deleted meal and another corrected food, lands first: B keeps its six changes and takes A\'s three', async () => {
+    await stopClock(b);
+    const mark = cloud.mark();
+    await b.evaluate(([x1, x2, m2]) => {
+      const O = window.__overload, s = O.state;
+      s.food.targets.protein = 177; s.settings.theme = 'light';
+      s.bodyweight = [{ date: O.lib.todayKey(), weight: 181.2 }];
+      s.food.foods[x1] = Object.assign({}, s.food.foods[x1], { src: 'custom', n: Object.assign({}, s.food.foods[x1].n, { kcal: 555 }) });
+      s.food.meals[m2] = Object.assign({}, s.food.meals[m2], { name: 'Renamed on B' });
+      delete s.food.foods[x2]; O.lib.markDeleted('foods', x2);
+      O.save(); O.render();
+    }, [X1, X2, M2]);
+    await a.evaluate(([x3, m1]) => {
+      const O = window.__overload, s = O.state;
+      s.food.targets.kcal = 2345;
+      delete s.food.meals[m1]; O.lib.markDeleted('meals', m1);
+      s.food.foods[x3] = Object.assign({}, s.food.foods[x3], { src: 'custom', n: Object.assign({}, s.food.foods[x3].n, { kcal: 666 }) });
+      O.save(); O.render();
+    }, [X3, M1]);
+    await lands();
+    sentNothing('B', mark);
+    const core = coreOfCloud(cloud);
+    need(core.food.targets.kcal === 2345 && core.food.targets.protein !== 177 && core.settings.theme !== 'light' && !!core.food.foods[X2], 'this check needs A\'s core in the account before B sends');
+    const bad = c1(await F.live(b));
+    need(!bad.length, 'B: ' + bad.join(', '));
+    return 'the account holds A\'s core; B holds its six changes and A\'s three, and has sent nothing';
+  });
+  await step('B\'s upload goes: its six changes and A\'s three are on A, on B and in the account', async () => {
+    const mark = cloud.mark();
+    await goOn(b);
+    await check(c1);
+    same(travels(await F.live(a)), travels(await F.live(b)), 'A against B');
+    return 'writes: ' + brief(cloud.writes({ from: mark }));
+  });
+
+  // ---- b: Reset on A deletes every day ----
+  const Y0 = fx.state.diary[YESTERDAY][0], kY = Y0.kcal + 11;
+  let planA = null;
+  const b1 = (st) => [
+    JSON.stringify(Object.keys(st.diary).sort()) !== JSON.stringify([TODAY, TOMORROW, YESTERDAY].sort()) && 'the days are ' + Object.keys(st.diary).join(' ').slice(0, 120),
+    dayIds(st, TODAY).join() !== 'fuelwaitB04' && 'today holds ' + dayIds(st, TODAY).join(' ').slice(0, 120),
+    dayIds(st, YESTERDAY).join() !== Y0.id && 'yesterday holds ' + dayIds(st, YESTERDAY).join(' ').slice(0, 120), kcalOf(st, YESTERDAY, Y0.id) !== kY && 'B\'s edited entry has ' + kcalOf(st, YESTERDAY, Y0.id),
+    dayIds(st, TOMORROW).join() !== 'fuelwaitB05' && 'tomorrow holds ' + JSON.stringify(((st.diary || {})[TOMORROW] || []).map((e) => e.name)),
+    st.food.targets.fat !== 66 && 'B\'s fat target is ' + st.food.targets.fat
+  ].filter(Boolean);
+  await step('B logs today and tomorrow, edits an entry of yesterday, deletes A\'s entry on tomorrow and changes a target, and its upload waits; A resets first: B keeps only what it changed, and the rest goes', async () => {
+    planA = named(await F.live(b), TOMORROW, 'Planned on A');
+    need(!!planA, 'B lacks A\'s entry on tomorrow: this check needs it');
+    await stopClock(b);
+    const mark = cloud.mark();
+    await addEntry(b, TODAY, 'fuelwaitB04', 'Waiting on B, today', 204);
+    await editEntry(b, YESTERDAY, Y0.id, kY);
+    await addEntry(b, TOMORROW, 'fuelwaitB05', 'Waiting on B, tomorrow', 205);
+    await deleteEntry(b, TOMORROW, planA.id);
+    await setTarget(b, 'fat', 66);
+    await resetOn(a);
+    await lands();
+    sentNothing('B', mark);
+    need(cloud.paths(FUEL_DAYS).length === 0, 'this check needs the reset in the account before B sends: it holds ' + cloud.paths(FUEL_DAYS).length + ' days');
+    const bad = b1(await F.live(b));
+    need(!bad.length, 'B: ' + bad.join(', '));
+    return 'the account holds no day; B holds 3 entries on 3 days, all its own, and has sent nothing';
+  });
+  await step('B\'s upload goes: A, B and the account hold exactly those 3 entries and B\'s target; nothing else came back', async () => {
+    const mark = cloud.mark();
+    await goOn(b);
+    await check(b1);
+    same(travels(await F.live(a)), travels(await F.live(b)), 'A against B');
+    return 'writes: ' + brief(cloud.writes({ from: mark }));
+  });
+
+  // ---- b: Restore on A puts an older copy of today and deletes tomorrow ----
+  const b2 = (st) => [
+    dayIds(st, TODAY).join() !== 'fuelwaitB04,fuelwaitB07' && 'today holds ' + dayIds(st, TODAY).join(' ').slice(0, 120),
+    kcalOf(st, TODAY, 'fuelwaitB04') !== 260 && 'B\'s edited entry of today has ' + kcalOf(st, TODAY, 'fuelwaitB04') + ' kcal (in the copy 204, sent 250, edited 260)',
+    dayIds(st, TOMORROW).join() !== 'fuelwaitB05,fuelwaitB08' && 'tomorrow holds ' + dayIds(st, TOMORROW).join(' ').slice(0, 120),
+    kcalOf(st, TOMORROW, 'fuelwaitB05') !== 99 && 'B\'s edited entry of tomorrow has ' + kcalOf(st, TOMORROW, 'fuelwaitB05'),
+    dayIds(st, YESTERDAY).join() !== Y0.id && 'yesterday holds ' + dayIds(st, YESTERDAY).join(' ').slice(0, 120)
+  ].filter(Boolean);
+  await step('A keeps a copy without tomorrow; then B edits an entry of today and logs on tomorrow (both sent); B edits both again and logs on both days, and its upload waits; A restores the copy first: B keeps its four changes, the entry it sent on tomorrow goes', async () => {
+    await copyWithout(a, TOMORROW);
+    await editEntry(b, TODAY, 'fuelwaitB04', 250);
+    await addEntry(b, TOMORROW, 'fuelwaitB06', 'Sent by B, tomorrow', 206);
+    await rest(world);
+    need(kcalOf(coreAndDays(cloud), TODAY, 'fuelwaitB04') === 250 && !!entry(coreAndDays(cloud), TOMORROW, 'fuelwaitB06'), 'B\'s two changes did not reach the account: this check needs them there');
+    await stopClock(b);
+    const mark = cloud.mark();
+    await editEntry(b, TODAY, 'fuelwaitB04', 260);
+    await addEntry(b, TODAY, 'fuelwaitB07', 'Waiting on B, today', 207);
+    await editEntry(b, TOMORROW, 'fuelwaitB05', 99);
+    await addEntry(b, TOMORROW, 'fuelwaitB08', 'Waiting on B, tomorrow', 208);
+    await restoreOn(a, 'before-import');
+    await lands();
+    sentNothing('B', mark);
+    const acct = coreAndDays(cloud);
+    need(kcalOf(acct, TODAY, 'fuelwaitB04') === 204 && !acct.diary[TOMORROW], 'this check needs the restored copy in the account before B sends: today\'s entry has ' + kcalOf(acct, TODAY, 'fuelwaitB04') + ', tomorrow is ' + (acct.diary[TOMORROW] ? 'there' : 'gone'));
+    const bad = b2(await F.live(b));
+    need(!bad.length, 'B: ' + bad.join(', '));
+    return 'the account holds the copy (today\'s entry at 204 kcal, no tomorrow); B holds its four changes and has sent nothing';
+  });
+  await step('B\'s upload goes: A, B and the account hold B\'s four changes over the restored copy', async () => {
+    const mark = cloud.mark();
+    await goOn(b);
+    await check(b2);
+    same(travels(await F.live(a)), travels(await F.live(b)), 'A against B');
+    return 'writes: ' + brief(cloud.writes({ from: mark }));
+  });
+
+  // ---- d: the change is still not sent when the app is closed; it starts again on its offline cache ----
+  const kY2 = Y0.kcal + 22;
+  const d1 = (st) => [
+    dayIds(st, TODAY).join() !== 'fuelwaitA09,fuelwaitB04,fuelwaitB07,fuelwaitB09' && 'today holds ' + dayIds(st, TODAY).join(' ').slice(0, 160),
+    kcalOf(st, TODAY, 'fuelwaitB07') !== 277 && 'the entry A edited has ' + kcalOf(st, TODAY, 'fuelwaitB07'),
+    dayIds(st, YESTERDAY).join() !== Y0.id && 'yesterday holds ' + dayIds(st, YESTERDAY).join(' ').slice(0, 120), kcalOf(st, YESTERDAY, Y0.id) !== kY2 && 'B\'s edited entry of yesterday has ' + kcalOf(st, YESTERDAY, Y0.id),
+    st.food.targets.carbs !== 188 && 'B\'s carbs target is ' + st.food.targets.carbs, st.food.targets.kcal !== 2121 && 'A\'s calorie target is ' + st.food.targets.kcal
+  ].filter(Boolean);
+  await step('B logs today, edits yesterday\'s entry and changes a target, and is closed before its upload goes; A logs today, edits another entry of today, changes another target and restores a copy without yesterday; B opens on its offline cache: B\'s three changes and A\'s four stand everywhere', async () => {
+    await stopClock(b);
+    const mark = cloud.mark();
+    await addEntry(b, TODAY, 'fuelwaitB09', 'Logged, then closed', 209);
+    await editEntry(b, YESTERDAY, Y0.id, kY2);
+    await setTarget(b, 'carbs', 188);
+    await closeFuel(B);
+    await B.context.clock.resume();
+    sentNothing('B', mark);
+    await addEntry(a, TODAY, 'fuelwaitA09', 'Sent by A while B was closed', 210);
+    await editEntry(a, TODAY, 'fuelwaitB07', 277);
+    await setTarget(a, 'kcal', 2121);
+    await rest(world);
+    await copyWithout(a, YESTERDAY);
+    await restoreOn(a, 'before-import');
+    await rest(world);
+    const acct = coreAndDays(cloud);
+    need(!acct.diary[YESTERDAY] && !!entry(acct, TODAY, 'fuelwaitA09') && kcalOf(acct, TODAY, 'fuelwaitB07') === 277 && acct.food.targets.kcal === 2121 && !entry(acct, TODAY, 'fuelwaitB09'), 'this check needs A\'s changes in the account and none of B\'s before B opens');
+    const back = cloud.mark();
+    b = await openFuel(B);
+    await rest(world);
+    await check(d1);
+    same(travels(await F.live(a)), travels(await F.live(b)), 'A against B');
+    return 'writes after B opened: ' + brief(cloud.writes({ from: back }));
+  });
+  await step('B logs on tomorrow and is closed before its upload goes, and its SDK\'s offline cache is lost; A resets; B opens: its entry stays, nothing else comes back', async () => {
+    await stopClock(b);
+    const mark = cloud.mark();
+    await addEntry(b, TOMORROW, 'fuelwaitB10', 'Logged, then closed, cache lost', 211);
+    await closeFuel(B);
+    await B.context.clock.resume();
+    B.device.clearCache('fuel');
+    sentNothing('B', mark);
+    await resetOn(a);
+    await rest(world);
+    need(cloud.paths(FUEL_DAYS).length === 0, 'this check needs the reset in the account before B opens');
+    b = await openFuel(B);
+    await rest(world);
+    await check((st) => [JSON.stringify(st.diary[TOMORROW] && ids(st.diary[TOMORROW])) !== '["fuelwaitB10"]' && 'tomorrow holds ' + JSON.stringify(ids(st.diary[TOMORROW])), Object.keys(st.diary).length !== 1 && 'the days are ' + Object.keys(st.diary).join(' ').slice(0, 120)].filter(Boolean));
+    same(travels(await F.live(a)), travels(await F.live(b)), 'A against B');
+    return 'only ' + TOMORROW + ' with B\'s entry, in the account and on both phones';
+  });
+
+  // ---- e: a phone on the published release ----
+  if (!pub) { run.say(false, 'not sent yet', 'a phone on the published release', 'no published release below ' + lib.treeRelease(TREE, 'fuel')); }
+  else {
+    const PUB = lib.gitTree(pub.commit);
+    P = await makePhone(world, 'P', PUB);
+    const all = () => [['A', a], ['B', b], ['P', p]];
+    const e1 = (st) => [
+      !entry(st, TODAY, 'fuelwaitB11') && 'B\'s entry of today is not there', kcalOf(st, TOMORROW, 'fuelwaitB10') !== 111 && 'B\'s edit of tomorrow\'s entry: ' + kcalOf(st, TOMORROW, 'fuelwaitB10'),
+      st.food.targets.kcal !== 1999 && 'B\'s calorie target is ' + st.food.targets.kcal,
+      !entry(st, TODAY, 'fuelwaitP11') && 'P\'s entry of today is not there', st.food.targets.protein !== 155 && 'P\'s protein target is ' + st.food.targets.protein
+    ].filter(Boolean);
+    await step(pub.v + ' (P) signs in; B logs today, which has no document yet, edits its entry on tomorrow and changes a target, and its upload waits; P logs today and changes another target first: B keeps its three changes and takes P\'s two', async () => {
+      p = await openFuel(P);
+      await signInAtWelcome(p); await rest(world);
+      await lib.openTab(p, 'settings');
+      need((await F.text(p, '#about-card')).includes('v' + pub.v), 'P does not run ' + pub.v + ': ' + await F.text(p, '#about-card'));
+      same(travels(await F.live(p)), travels(await F.live(a)), 'P against A after its sign-in');
+      need(!cloud.get(FUEL_DAYS + '/' + TODAY) && !!entry(await F.live(p), TOMORROW, 'fuelwaitB10'), 'this check needs no document of today, and P holding tomorrow');
+      await stopClock(b);
+      const mark = cloud.mark();
+      await addEntry(b, TODAY, 'fuelwaitB11', 'Waiting on B', 212);
+      await editEntry(b, TOMORROW, 'fuelwaitB10', 111);
+      await setTarget(b, 'kcal', 1999);
+      await addEntry(p, TODAY, 'fuelwaitP11', 'Sent by P', 213);
+      await setTarget(p, 'protein', 155);
+      await lands([p, a]);
+      sentNothing('B', mark);
+      const acct = coreAndDays(cloud);
+      need(dayIds(acct, TODAY).join() === 'fuelwaitP11' && acct.food.targets.protein === 155 && kcalOf(acct, TOMORROW, 'fuelwaitB10') === 211, 'this check needs P\'s copies in the account before B sends');
+      const bad = e1(await F.live(b));
+      need(!bad.length, 'B: ' + bad.join(', '));
+      return 'P (' + pub.v + ', git ' + pub.commit + ') made today\'s document; B holds its three changes and P\'s two, and has sent nothing';
+    });
+    await step('B\'s upload goes: B\'s three changes and P\'s two are on A, B, P (' + pub.v + ') and in the account', async () => {
+      const mark = cloud.mark();
+      await goOn(b);
+      await check(e1, all());
+      same(travels(await F.live(p)), travels(await F.live(a)), 'P against A');
+      same(travels(await F.live(b)), travels(await F.live(a)), 'B against A');
+      return 'writes: ' + brief(cloud.writes({ from: mark }));
+    });
+    const e2 = (st) => [
+      JSON.stringify(Object.keys(st.diary).sort()) !== JSON.stringify([TODAY, TOMORROW]) && 'the days are ' + Object.keys(st.diary).join(' ').slice(0, 120),
+      dayIds(st, TODAY).join() !== 'fuelwaitP11' && 'today holds ' + dayIds(st, TODAY).join(' ').slice(0, 120), kcalOf(st, TODAY, 'fuelwaitP11') !== 312 && 'B\'s edit of P\'s entry: ' + kcalOf(st, TODAY, 'fuelwaitP11'),
+      dayIds(st, TOMORROW).join() !== 'fuelwaitB12' && 'tomorrow holds ' + JSON.stringify(((st.diary || {})[TOMORROW] || []).map((e) => e.name))
+    ].filter(Boolean);
+    await step('B logs on tomorrow and edits P\'s entry of today, and its upload waits; P (' + pub.v + ') resets first, deleting tomorrow\'s document too: B keeps its two changes, the rest goes', async () => {
+      await stopClock(b);
+      const mark = cloud.mark();
+      await addEntry(b, TOMORROW, 'fuelwaitB12', 'Waiting on B, tomorrow', 215);
+      await editEntry(b, TODAY, 'fuelwaitP11', 312);
+      await resetOn(p);
+      await lands([p, a]);
+      sentNothing('B', mark);
+      need(cloud.paths(FUEL_DAYS).length === 0, 'this check needs P\'s reset in the account before B sends');
+      const bad = e2(await F.live(b));
+      need(!bad.length, 'B: ' + bad.join(', '));
+      return 'the account holds no day; B holds its two changes and has sent nothing';
+    });
+    await step('B\'s upload goes: A, B, P (' + pub.v + ') and the account hold exactly B\'s two changes', async () => {
+      const mark = cloud.mark();
+      await goOn(b);
+      await check(e2, all());
+      same(travels(await F.live(p)), travels(await F.live(a)), 'P against A');
+      same(travels(await F.live(b)), travels(await F.live(a)), 'B against A');
+      return 'writes: ' + brief(cloud.writes({ from: mark }));
+    });
+  }
+  // ---- an upload the server refuses, while another phone's copy arrives ----
+  // A refused batch puts back the note of its own documents, so that they are sent again. Not the whole note: what the
+  // listeners took in meanwhile from another phone would then count as changed here, and go up again over that
+  // phone's next change of it.
+  {
+    const kc = kcalOf;
+    const r1 = (st) => [
+      kc(st, TODAY, 'fuelwaitP11') !== 2222 && 'the entry A edited twice has ' + kc(st, TODAY, 'fuelwaitP11') + ' kcal (A\'s first edit 1111, its second 2222)',
+      kc(st, TOMORROW, 'fuelwaitB12') !== 901 && 'the entry B edited, refused once, has ' + kc(st, TOMORROW, 'fuelwaitB12') + ' kcal, not 901'
+    ].filter(Boolean);
+    await step('B edits tomorrow and its upload is held on the way; A edits an entry of today and B takes it in; B\'s batch is refused; A edits that entry again: A\'s second edit stands everywhere, and B\'s refused edit goes up again', async () => {
+      need(!!entry(await F.live(b), TODAY, 'fuelwaitP11') && !!entry(await F.live(b), TOMORROW, 'fuelwaitB12'), 'this check needs the entries of the step before');
+      const held = await holdCommits(b);
+      const mark = cloud.mark();
+      await editEntry(b, TOMORROW, 'fuelwaitB12', 901);
+      await rest(world);
+      need((await b.evaluate(() => window.__held)) === 1 && !cloud.writes({ who: 'B', from: mark }).length, 'B\'s upload is not held');
+      await editEntry(a, TODAY, 'fuelwaitP11', 1111);
+      await rest(world);
+      need(kc(await F.live(b), TODAY, 'fuelwaitP11') === 1111, 'B did not take in A\'s first edit: this check needs it to');
+      B.device.rejectNext('permission-denied');
+      await held.release();
+      await rest(world);
+      need(cloud.writes({ who: 'B', from: mark }).some((w) => w.state === 'rejected'), 'B\'s batch was not refused: ' + brief(cloud.writes({ who: 'B', from: mark })));
+      await editEntry(a, TODAY, 'fuelwaitP11', 2222);
+      await rest(world);
+      await b.clock.runFor(61000);   // the refused upload is sent again a minute later, if nothing sent it before
+      await rest(world);
+      await check(r1, [['A', a], ['B', b], ['P', p]].filter(([, pg]) => pg));
+      same(travels(await F.live(a)), travels(await F.live(b)), 'A against B');
+      return 'writes: ' + brief(cloud.writes({ from: mark }));
+    });
+  }
+  await step('the whole run: no write or delete outside meta/fuel and fuelDays; no page error', async () => {
+    onlyFuelPaths(cloud);
+    for (const ph of world.phones) F.assertClean(ph, 'phone ' + ph.name);
+    return cloud.writes({ app: 'fuel' }).length + ' writes by Fuel';
+  });
+  for (const ph of world.phones) await ph.close();
+}
+
+// ---------------------------------------------------------------------------
 // 7. One phone and a new account: Create account, Reset, Restore
 // ---------------------------------------------------------------------------
 async function soloRun(browser) {
@@ -2224,7 +2665,7 @@ async function sameRulesRun(browser, v28) {
   try {
     // The later runs start from the documents v2.8 uploaded in the first.
     const stopped = (label) => (e) => run.say(false, label, 'the run stopped', String((e && e.stack) || e).split('\n').slice(0, 3).join(' | '));
-    const later = ['clipboard', 'returning', 'race', 'early', 'firstlink', 'lost'];
+    const later = ['clipboard', 'returning', 'race', 'early', 'firstlink', 'lost', 'waiting'];
     const made = args.only === 'solo' || args.only === 'rules' ? null : await accountRun(browser, v28, later.includes(args.only)).catch((e) => { stopped('account')(e); return null; });
     docs = made && made.docs;
     const want = (k) => !args.only || args.only === k;
@@ -2236,6 +2677,7 @@ async function sameRulesRun(browser, v28) {
     if (docs && want('early')) await earlyRun(browser, docs).catch(stopped('before the module'));
     if (docs && want('firstlink')) await firstLinkRun(browser, docs).catch(stopped('first link not done'));
     if (docs && want('lost')) await lostAnswerRun(browser, docs).catch(stopped('lost answer'));
+    if (docs && want('waiting')) await waitingRun(browser, docs).catch(stopped('not sent yet'));
     if (!args.only || args.only === 'solo') await soloRun(browser).catch((e) => run.say(false, 'one phone', 'the run stopped', String((e && e.stack) || e).split('\n').slice(0, 3).join(' | ')));
     // Sign-in and Paste from Overload, in both orders: an account of its own, which v2.8 fills.
     if (!args.only || args.only === 'rules') await sameRulesRun(browser, v28).catch((e) => run.say(false, 'sign-in and paste', 'the run stopped', String((e && e.stack) || e).split('\n').slice(0, 3).join(' | ')));

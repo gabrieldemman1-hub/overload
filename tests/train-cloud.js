@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Overload 3.0 and cloud sync, three cases at the edge of the app (tests/fake-firebase; no outside host).
+/* Overload and cloud sync, three cases at the edge of the app (tests/fake-firebase; no outside host).
  *
  *   node tests/train-cloud.js [--app=<folder>] [--port=8418]
  *
@@ -661,7 +661,7 @@ async function signedOut(browser) {
 }
 
 // The screen for saved data that cannot be read says what Start fresh brings back while signed in (review round 3,
-// not-checked list): the training data, not the old food log (3.0 takes no food from the account).
+// not-checked list): the training data, not the old food log (since 3.0 the app takes no food from the account).
 async function unreadableFresh(browser) {
   const name = 'unreadable data', step = (title, fn) => run.step(name, title, fn);
   const world = { browser, cloud: createCloud(), phones: [] }, cloud = world.cloud;

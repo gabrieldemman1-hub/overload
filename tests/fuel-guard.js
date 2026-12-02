@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Fuel 3.0: where it runs on an iPhone.
+/* Fuel: where it runs on an iPhone.
  *
  *   node tests/fuel-guard.js [--port=8423]
  *

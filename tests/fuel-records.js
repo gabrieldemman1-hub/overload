@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Fuel 3.0: a star he took off and a correction he deleted stay so (review findings data#3 and data#4).
+/* Fuel: a star he took off and a correction he deleted stay so (review findings data#3 and data#4).
  *
  *   node tests/fuel-records.js [--port=8433]
  *

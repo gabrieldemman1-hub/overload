@@ -5,23 +5,23 @@
 // This is the diet app's worker: scope /overload/fuel/, cache fuel-vN. The training app one folder up has its
 // own worker (../sw.js, cache overload-vN), which deletes every other cache whose name starts "overload-":
 // nothing of this app may ever be stored under such a name.
-const CACHE = 'fuel-v1';
+const CACHE = 'fuel-v2';
 // One address per line: bump.sh reads this list to check that every file exists, and that every versioned
 // file the page loads is in it, written exactly as index.html writes it. Addresses are relative to this file;
 // the food list and the barcode reader are shared files one folder up (food.js asks for them there).
 const ASSETS = [
   './',
   './index.html',
-  './fuel.css?v=3.0',
-  './backup.js?v=3.0',
-  './fuel.js?v=3.0',
-  './food.js?v=3.0',
-  './sync.js?v=3.0',
+  './fuel.css?v=3.1',
+  './backup.js?v=3.1',
+  './fuel.js?v=3.1',
+  './food.js?v=3.1',
+  './sync.js?v=3.1',
   // The stylesheet and the icon set both apps share, one folder up. Every address in this list must be one
   // the server delivers: a single one that fails makes the whole install fail, and the phone then stays on
   // the version it has.
-  '../shared/ui.css?v=3.0',
-  '../shared/icons.js?v=3.0',
+  '../shared/ui.css?v=3.1',
+  '../shared/icons.js?v=3.1',
   '../data/foods.json?db=5',
   './manifest.webmanifest',
   './icon.svg',

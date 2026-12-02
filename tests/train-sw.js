@@ -8,10 +8,14 @@
  * another folder, made to fail or delay single addresses, or cut off ("no network").
  *
  * What must hold (SPEC section 3 item 10 and section 8; dev/notes/offline.md sections 2.2, 2.3, 2.5, 2.6):
+ *   - the tree's release R is read from the tree (VERSION in overload.js), never assumed; its cache names from
+ *     sw.js and fuel/sw.js. The install list carries ?v=R on every versioned file; its cache is above v2.8's and
+ *     above that of every published release older than R (lib.publishedBefore: lib.COMMITS and the tip of the
+ *     local origin/main, read from git; so the release last published counts before anyone adds it to COMMITS).
  *   - starting from v2.8 (taken from git, commit 3b17963, into a temporary folder) with its worker installed
- *     and its cache filled, the server changes to 3.0: the 3.0 page arrives through the old worker, the new
- *     worker installs, every other cache named overload-… is deleted, a cache named fuel-v1 survives, and
- *     the page ends on 3.0. It then starts with no network.
+ *     and its cache filled, the server changes to the tree (R): R's page arrives through the old worker, the new
+ *     worker installs, every other cache named overload-… is deleted, Fuel's cache (the tree's name, from
+ *     fuel/sw.js) survives, and the page ends on R. It then starts with no network.
  *   - nothing under fuel/, data/ or vendor/ is in the training cache, not from the install list and not from
  *     what a page asks for later.
  *   - a page under fuel/ that is missing, slow or unreachable is not answered with the training page.
@@ -21,15 +25,16 @@
  *   - a file whose address carries ?v= is answered from the worker's own stored copy, also when the server has
  *     another file under that name (the server ignores ?v=, so after the next release it has); a file without
  *     ?v= is still asked for first; a stored copy that is missing is fetched and stored again; a main script
- *     from the network that names another release is neither run nor stored (review finding O1).
+ *     from the network that names another release (the next one after R) is neither run nor stored (review
+ *     finding O1).
  *   - (final review, upgrade#2, #4, #5) a finished install ends with the entry "installed", which names the release;
- *     v2.8's page from a server that has not caught up yet is answered with the stored 3.0 page; after the update,
+ *     v2.8's page from a server that has not caught up yet is answered with the stored page of R; after the update,
  *     three more starts with the same sw.js install no worker again and ask the server for no file with ?v=.
  * Every phone is sealed (tests/lib.js): no Playwright routing, which makes Chromium install the same worker
  * again at every update check; the browser itself stops every host but 127.0.0.1. On every phone no worker
  * file is installed twice.
  *
- *   --tree=DIR   the folder to serve as 3.0. Default: the repo this file is in (the working tree). Give a copy
+ *   --tree=DIR   the folder to serve as the new release. Default: the repo this file is in (the working tree). Give a copy
  *                when the tree's page and worker do not fit each other yet (a file one of them names is still
  *                to come): the install would fail for that reason alone.
  *
@@ -49,6 +54,19 @@ const PORT = Number(args.port) || 8411;
 const BASE = '/overload/';
 const V28_COMMIT = '3b17963';
 const TREE = args.tree ? path.resolve(String(args.tree)) : lib.REPO;
+// The tree's release and Fuel's cache name, as the tree says them (no test assumes which release the tree is).
+const R = lib.treeRelease(TREE);
+const FUEL_CACHE = lib.treeCaches(TREE).fuel;
+if (!/^\d+\.\d+$/.test(R)) throw new Error('the tree says release ' + JSON.stringify(R) + ', not a number like 3.1');
+if (!/^fuel-v\d+$/.test(FUEL_CACHE || '')) throw new Error('fuel/sw.js of the tree names no cache like fuel-v2: ' + JSON.stringify(FUEL_CACHE));
+// The training cache of every published release older than the tree's (v2.8 included), read from git: the tree's must be above each.
+// The list is lib.COMMITS plus the tip of the local origin/main (lib.publishedBefore), so the release last published counts too.
+const publishedCaches = () => lib.publishedBefore(R).map(({ v, commit }) => {
+  const text = execSync('git -C "' + lib.REPO + '" show ' + commit + ':sw.js', { stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+  const cache = (/const CACHE = '([^']+)'/.exec(text) || [])[1];
+  if (!/^overload-v\d+$/.test(cache || '')) throw new Error('sw.js of ' + v + ' (git ' + commit + ') names no cache like overload-v23');
+  return { v, commit, cache };
+});
 const NOT_OURS = /\/overload\/(fuel|data|vendor)(\/|$)/;   // addresses the training cache must never hold
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm' };
 
@@ -161,7 +179,7 @@ const updateOutcome = (page) => page.evaluate(async () => {
 (async () => {
   const v28 = extractV28();
   const old = workerFacts(v28), now = workerFacts(TREE);
-  console.log('# 3.0 tree: ' + TREE + (TREE === lib.REPO ? ' (the working tree)' : ' (a copy)') + '; v2.8: git ' + V28_COMMIT);
+  console.log('# the tree, release ' + R + ' (' + now.cache + ', Fuel ' + FUEL_CACHE + '): ' + TREE + (TREE === lib.REPO ? ' (the working tree)' : ' (a copy)') + '; v2.8: git ' + V28_COMMIT);
   const site = await startSite(PORT);
   const at = (rel) => site.url + BASE + rel;
   const abs = (asset) => new URL(asset, at('')).href;
@@ -187,12 +205,16 @@ const updateOutcome = (page) => page.evaluate(async () => {
 
   try {
     // ---- the install list itself ----
-    check(now.cache && now.cache !== old.cache && /^overload-v\d+$/.test(now.cache) && Number(now.cache.slice(10)) === Number(old.cache.slice(10)) + 1,
-      'sw.js: the cache name is the next one after v2.8\'s', old.cache + ' -> ' + now.cache);
-    check(now.release === '3.0' && now.assets.filter((a) => a.includes('?v=')).every((a) => a.endsWith('?v=3.0')), 'sw.js: every versioned file in the install list carries ?v=3.0');
+    // Never a cache name an earlier release had: a phone would install this release into the cache the old worker serves from.
+    const earlier = publishedCaches();
+    check(/^overload-v\d+$/.test(now.cache || '') && earlier.some((e) => e.v === '2.8' && e.cache === old.cache) && earlier.every((e) => lib.cacheNumber(now.cache) > lib.cacheNumber(e.cache)),
+      'sw.js: the cache name is above v2.8\'s and every published release\'s before ' + R, earlier.map((e) => e.v + ' ' + e.cache).join(', ') + ' -> ' + R + ' ' + now.cache);
+    const versioned = now.assets.filter((a) => a.includes('?v='));
+    check(now.release === R && versioned.length > 0 && versioned.every((a) => a.endsWith('?v=' + R)), 'sw.js: every versioned file in the install list carries ?v=' + R + ' (the tree\'s release, VERSION in overload.js)',
+      versioned.length + ' versioned files' + (versioned.some((a) => !a.endsWith('?v=' + R)) ? '; not ?v=' + R + ': ' + versioned.filter((a) => !a.endsWith('?v=' + R)).join(', ') : ''));
     check(!now.assets.some((a) => /(^|\/)food\.js|(^|\/)(fuel|data|vendor)\//.test(a)), 'sw.js: no food.js, data/ or vendor/ (nor fuel/) in the install list', now.assets.length + ' addresses, v2.8 had ' + old.assets.length);
     const missing = now.assets.filter((a) => { const rel = a.replace(/^\.\//, '').split('?')[0] || 'index.html'; return !fs.existsSync(path.join(TREE, rel)); });
-    check(missing.length === 0, 'every file of the install list exists in the 3.0 tree', missing.join(', '));
+    check(missing.length === 0, 'every file of the install list exists in the tree', missing.join(', '));
     // A versioned file the page loads but the worker does not store would be missing on a start with no signal.
     const html = fs.readFileSync(path.join(TREE, 'index.html'), 'utf8');
     const loaded = (html.match(/(?:src|href)="[^"]*\?v=[^"]*"/g) || []).map((m) => m.replace(/^[a-z]+="|"$/g, '').replace(/^\.\//, ''));
@@ -211,11 +233,11 @@ const updateOutcome = (page) => page.evaluate(async () => {
     await page.reload(); await page.waitForFunction(() => !!window.__overload);
     let facts = await pageFacts(page);
     check(isRelease(facts, '2.8') && facts.controlled && facts.foodTab, 'v2.8 runs under its own worker (Food tab and all)', 'files ?v=' + facts.versions[0]);
-    // Two caches that are not this release's: one of the diet app, one stray with the training prefix.
-    await page.evaluate(async () => {
-      await (await self.caches.open('fuel-v1')).put('/overload/fuel/keep.txt', new Response('the diet app\'s'));
+    // Two caches that are not this release's: one of the diet app (under the tree's own Fuel cache name), one stray with the training prefix.
+    await page.evaluate(async (fuelCache) => {
+      await (await self.caches.open(fuelCache)).put('/overload/fuel/keep.txt', new Response('the diet app\'s'));
       await (await self.caches.open('overload-old')).put('/overload/old.txt', new Response('a leftover'));
-    });
+    }, FUEL_CACHE);
     // Control: the fault this release removes must be there under the v2.8 worker, or the checks below prove nothing.
     const control = await phone.context.newPage();
     let resp = await control.goto(at('fuel/__missing.html'));
@@ -228,27 +250,27 @@ const updateOutcome = (page) => page.evaluate(async () => {
     check(cs[old.cache].some((u) => NOT_OURS.test(u) && /probe/.test(u)), 'control: the v2.8 worker stores what a page under fuel/ loads in the training cache', cs[old.cache].filter((u) => /probe/.test(u)).length + ' probe entries');
     await control.close();
 
-    // ---- the server now has 3.0 ----
+    // ---- the server now has the tree (R) ----
     site.root = TREE; site.log.length = 0;
     let loads = 0; page.on('load', () => { loads++; });
     await page.reload();
-    const arrived = await until(async () => { const f = await pageFacts(page); return isRelease(f, now.release) ? f : null; }, 20000);
-    check(!!arrived, '3.0 arrives: the page served through the v2.8 worker runs the 3.0 files', arrived ? 'files ?v=' + arrived.versions[0] : 'the page did not start as 3.0');
+    const arrived = await until(async () => { const f = await pageFacts(page); return isRelease(f, R) ? f : null; }, 20000);
+    check(!!arrived, R + ' arrives: the page served through the v2.8 worker runs the ' + R + ' files', arrived ? 'files ?v=' + arrived.versions[0] : 'the page did not start as ' + R);
     cs = await until(async () => { const c = await caches(page); return c[now.cache] && !c[old.cache] && (await pageFacts(page)).controlled ? c : null; }, 30000);
     check(!!cs, 'the new worker installs and takes over: ' + now.cache + ' is there', cs ? cs[now.cache].length + ' entries' : 'no ' + now.cache + ' after 30 s; caches: ' + Object.keys(await caches(page).catch(() => ({}))).join(', '));
     cs = cs || (await caches(page));
     check(!cs[old.cache] && !cs['overload-old'], 'old caches are deleted: ' + old.cache + ' and overload-old are gone', 'caches now: ' + Object.keys(cs).join(', '));
-    check(!!cs['fuel-v1'] && cs['fuel-v1'].length === 1 && /fuel\/keep\.txt$/.test(cs['fuel-v1'][0]), 'the cache fuel-v1 survives the training release, with its content');
+    check(!!cs[FUEL_CACHE] && cs[FUEL_CACHE].length === 1 && /fuel\/keep\.txt$/.test(cs[FUEL_CACHE][0]), 'the cache ' + FUEL_CACHE + ' (Fuel\'s) survives the training release, with its content');
     check(!!cs[now.cache] && now.assets.every((a) => cs[now.cache].includes(abs(a))), now.cache + ' holds every file of the install list', cs[now.cache] ? cs[now.cache].length + ' entries for ' + now.assets.length + ' addresses' : '');
     check(!!cs[now.cache] && !cs[now.cache].some((u) => NOT_OURS.test(u) || /\/food\.js/.test(u)), 'nothing under fuel/, data/ or vendor/ (and no food.js) is in ' + now.cache + ' after the install');
     // The page reloads itself when the new worker takes over, unless it holds the reload back (a workout, a box being typed in, a sheet).
     const self2 = await until(() => loads >= 2, 8000);
     if (!self2) await page.reload();
-    facts = await until(async () => { const f = await pageFacts(page); return isRelease(f, now.release) && f.controlled ? f : null; }, 15000);
-    check(!!facts && !facts.foodTab, 'the page ends on 3.0 under the new worker (no Food tab)', (self2 ? 'the page reloaded itself' : 'the page held its reload back; reloaded by the test') + (facts ? ', files ?v=' + facts.versions[0] : ''));
+    facts = await until(async () => { const f = await pageFacts(page); return isRelease(f, R) && f.controlled ? f : null; }, 15000);
+    check(!!facts && !facts.foodTab, 'the page ends on ' + R + ' under the new worker (no Food tab)', (self2 ? 'the page reloaded itself' : 'the page held its reload back; reloaded by the test') + (facts ? ', files ?v=' + facts.versions[0] : ''));
     const kept = JSON.parse(await lib.readStorageText(page, lib.STATE_KEY));
     check(JSON.stringify(kept.food) === JSON.stringify(fx.state.food) && JSON.stringify(kept.diary) === JSON.stringify(fx.state.diary), 'the saved data came through the update: food and diary of the fixture, byte for byte');
-    check((await doneSays(page, now.cache)) === now.release, 'the install ended with the entry "installed" in ' + now.cache + ', which names the release', 'it says ' + await doneSays(page, now.cache));
+    check((await doneSays(page, now.cache)) === R, 'the install ended with the entry "installed" in ' + now.cache + ', which names the release', 'it says ' + await doneSays(page, now.cache));
     // What a phone keeps for the release: Chromium compares the worker's bytes at each update check and installs
     // nothing when they are the same (under Playwright routing it would install again, and fetch every file again).
     const versionsThen = phone.workers.count();
@@ -266,9 +288,9 @@ const updateOutcome = (page) => page.evaluate(async () => {
     const stalePage = await phone.context.newPage();
     try { await stalePage.goto(at('index.html')); await stalePage.waitForFunction(() => !!window.__overload, null, { timeout: 15000 }); staleFacts = await pageFacts(stalePage); } catch (e) { staleFacts = null; } finally { delete site.pages['index.html']; }
     await stalePage.close();
-    check(isRelease(staleFacts, now.release) && !staleFacts.foodTab, 'v2.8\'s page from a server that has not caught up: the worker answers with the stored 3.0 page, and it starts', staleFacts ? 'files ?v=' + staleFacts.versions[0] : 'the app did not start');
+    check(isRelease(staleFacts, R) && !staleFacts.foodTab, 'v2.8\'s page from a server that has not caught up: the worker answers with the stored ' + R + ' page, and it starts', staleFacts ? 'files ?v=' + staleFacts.versions[0] : 'the app did not start');
 
-    // ---- what the 3.0 worker does with the diet app's addresses ----
+    // ---- what the tree's worker does with the diet app's addresses ----
     await page.evaluate(() => fetch('./connector.json?probe=1').then((r) => r.status));
     const direct = await page.evaluate(() => Promise.all(['./data/foods.json?db=5', './vendor/zxing/share.js', './vendor/zxing/zxing_reader.wasm'].map((u) => fetch(u).then((r) => r.status, () => 0))));
     const fuelPage = await phone.context.newPage();
@@ -279,9 +301,9 @@ const updateOutcome = (page) => page.evaluate(async () => {
     check(direct.every((s) => s === 200) && asked.every((s) => s === 200), 'the food list and the barcode reader still reach the pages that ask for them (through no worker)', 'statuses ' + direct.concat(asked).join(' '));
     await sleep(700);   // the worker stores after it has answered
     cs = await caches(page);
-    check(cs[now.cache].some((u) => /connector\.json\?probe=1$/.test(u)) && cs[now.cache].some((u) => /connector\.json\?probe=2$/.test(u)), 'control: the 3.0 worker does store other files its pages load (connector.json, asked by both pages)');
+    check(cs[now.cache].some((u) => /connector\.json\?probe=1$/.test(u)) && cs[now.cache].some((u) => /connector\.json\?probe=2$/.test(u)), 'control: the ' + R + ' worker does store other files its pages load (connector.json, asked by both pages)');
     check(!cs[now.cache].some((u) => NOT_OURS.test(u)), 'nothing under fuel/, data/ or vendor/ is stored in the training cache, whoever asked', cs[now.cache].filter((u) => NOT_OURS.test(u)).join(', '));
-    check(!!cs['fuel-v1'] && cs['fuel-v1'].length === 1, 'and the diet app\'s cache was not written to');
+    check(!!cs[FUEL_CACHE] && cs[FUEL_CACHE].length === 1, 'and the diet app\'s cache (' + FUEL_CACHE + ') was not written to');
 
     resp = await fuelPage.goto(at('fuel/__missing.html'));
     check(resp.status() === 404 && !!(await fuelPage.$('#server-404')) && (await fuelPage.title()) !== 'Overload' && !(await fuelPage.$('#app')), 'a missing page under fuel/ is the server\'s own 404, not the training page', 'status ' + resp.status() + ', title "' + (await fuelPage.title()) + '"');
@@ -302,9 +324,9 @@ const updateOutcome = (page) => page.evaluate(async () => {
     const off = await phone.context.newPage();
     let offFacts = null;
     try { await off.goto(at('index.html')); await off.waitForFunction(() => !!window.__overload, null, { timeout: 15000 }); offFacts = await pageFacts(off); } catch (e) { offFacts = null; }
-    check(isRelease(offFacts, now.release), 'offline start works: 3.0 starts from ' + now.cache + ' with no network', offFacts ? 'files ?v=' + offFacts.versions[0] : 'the app did not start');
+    check(isRelease(offFacts, R), 'offline start works: ' + R + ' starts from ' + now.cache + ' with no network', offFacts ? 'files ?v=' + offFacts.versions[0] : 'the app did not start');
     try { await off.goto(at('')); await off.waitForFunction(() => !!window.__overload, null, { timeout: 15000 }); offFacts = await pageFacts(off); } catch (e) { offFacts = null; }
-    check(isRelease(offFacts, now.release), 'offline start works for the folder address too (/overload/)');
+    check(isRelease(offFacts, R), 'offline start works for the folder address too (/overload/)');
     let gone = null;
     try { await fuelPage.goto(at('fuel/__other.html'), { timeout: 10000 }); gone = { title: await fuelPage.title(), app: !!(await fuelPage.$('#app')) }; } catch (e) { gone = { error: String(e.message).split('\n')[0] }; }
     check(!!gone.error || (gone.title !== 'Overload' && !gone.app), 'with no network a page under fuel/ is the browser\'s own error, not the training page', gone.error || 'title "' + gone.title + '"');
@@ -357,7 +379,9 @@ const updateOutcome = (page) => page.evaluate(async () => {
     const cssRel = css.replace(/^\.\//, '').split('?')[0] || 'train.css';
     const readOr = (rel) => { try { return fs.readFileSync(path.join(TREE, rel), 'utf8'); } catch (e) { return ''; } };
     const realMain = readOr(mainRel), realCss = readOr(cssRel);
-    const nextMain = realMain.replace("const VERSION = '" + now.release + "'", "const VERSION = '9.9'");
+    // The next release's main script, as the server hands it out once that release is published.
+    const NEXT = lib.releaseAfter(R);
+    const nextMain = realMain.replace("const VERSION = '" + R + "'", "const VERSION = '" + NEXT + "'");
     const phone3 = await sealedPhone();
     await lib.seedV28(phone3.context, fx);
     let page3 = await lib.openApp(phone3.context, at('index.html'));
@@ -365,7 +389,7 @@ const updateOutcome = (page) => page.evaluate(async () => {
     // it asks for reaches the worker (a reload of the same page may take its scripts from memory).
     const start3 = async () => { await page3.close(); page3 = await lib.coldPage(phone3.context); page3.on('dialog', (d) => d.accept().catch(() => {})); await page3.goto(at('index.html')); return page3; };
     cs = await until(async () => { const c = await caches(page3); return c[now.cache] && now.assets.every((a) => c[now.cache].includes(abs(a))) && (await pageFacts(page3)).controlled ? c : null; }, 30000);
-    check(!!cs && !!main && !!css, 'set-up: this tree installed under its own worker (' + now.cache + ')', main + ', ' + css);
+    check(!!cs && !!main && !!css && nextMain !== realMain, 'set-up: this tree installed under its own worker (' + now.cache + '); the stand-in main script names ' + NEXT, main + ', ' + css + (nextMain === realMain ? '; ' + mainRel + ' has no line const VERSION = \'' + R + '\'' : ''));
     const entry = (page, url) => page.evaluate(async ([name, u]) => { const r = await (await self.caches.open(name)).match(u); return r ? r.text() : null; }, [now.cache, url]);
     const shown = async (page) => { await lib.openTab(page, 'settings'); return page.$eval('#app p.version', (e) => e.textContent).catch(() => null); };
     site.pages[mainRel] = { type: TYPES['.js'], body: nextMain };
@@ -376,7 +400,7 @@ const updateOutcome = (page) => page.evaluate(async () => {
     await page3.evaluate(() => fetch('./icon.svg').then((r) => r.text()));   // a file without ?v=, as the page's icon link asks for it
     await sleep(700);
     const askedV = site.log.filter((u) => /\?v=/.test(u));
-    check((await shown(page3)) === 'Overload · v' + now.release && !askedV.length, 'the server answering ' + mainRel + ' and ' + cssRel + ' with other files: the page runs the stored copies and asks the server for no file with ?v=', 'asked: ' + (askedV.join(', ') || 'none'));
+    check((await shown(page3)) === 'Overload · v' + R && !askedV.length, 'the server answering ' + mainRel + ' and ' + cssRel + ' with other files: the page runs the stored copies and asks the server for no file with ?v=', 'asked: ' + (askedV.join(', ') || 'none'));
     check((await entry(page3, abs(main))) === realMain && (await entry(page3, abs(css))) === realCss, 'the stored ' + mainRel + ' and ' + cssRel + ' are still as the install stored them');
     check(/the next release/.test((await entry(page3, abs('./icon.svg'))) || ''), 'a file without ?v= is still asked for first, and its stored copy refreshed (network first, as before)');
     delete site.pages[cssRel];
@@ -391,12 +415,12 @@ const updateOutcome = (page) => page.evaluate(async () => {
       await page3.waitForFunction(() => { const n = document.getElementById('boot-note'); return (n && /did not finish starting/.test(n.textContent)) || !!window.__overload; }, null, { timeout: 15000 });
       gaveUp = await page3.evaluate(() => ({ started: !!window.__overload, note: (document.getElementById('boot-note') || {}).textContent || '' }));
     } catch (e) { gaveUp = { error: String(e.message).split('\n')[0] }; }
-    check(!!gaveUp && gaveUp.started === false && /did not finish starting/.test(gaveUp.note), 'the main script missing, and the server\'s naming another release: that file is not run (the page says it did not finish starting)', JSON.stringify(gaveUp).slice(0, 160));
+    check(!!gaveUp && gaveUp.started === false && /did not finish starting/.test(gaveUp.note), 'the main script missing, and the server\'s naming another release (' + NEXT + '): that file is not run (the page says it did not finish starting)', JSON.stringify(gaveUp).slice(0, 160));
     check((await entry(page3, abs(main))) === null && (await lib.readStorageText(page3, lib.STATE_KEY)) !== null, '... and not stored; the saved data is still there');
     delete site.pages[mainRel]; delete site.pages['icon.svg'];
     await start3(); await page3.waitForFunction(() => !!window.__overload, null, { timeout: 15000 });
     await sleep(700);
-    check((await entry(page3, abs(main))) === realMain && (await shown(page3)) === 'Overload · v' + now.release, 'with the right file on the server again, the next start runs it and stores it');
+    check((await entry(page3, abs(main))) === realMain && (await shown(page3)) === 'Overload · v' + R, 'with the right file on the server again, the next start runs it and stores it');
     onceEach(phone3, 'phone 3');
     await phone3.close();
   } catch (e) {
