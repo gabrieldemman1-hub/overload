@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Overload 3.0 and the connector (WHOOP, reminders): the food-log reminder is always sent as off.
+/* Overload and the connector (WHOOP, reminders): the food-log reminder is always sent as off.
  *
  *   node tests/train-connector.js [--port=8407]
  *

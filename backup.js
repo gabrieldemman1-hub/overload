@@ -1,4 +1,4 @@
-/* release 3.0 (bump.sh sets this line; the offline copy refuses the file when it names another release) */
+/* release 3.1 (bump.sh sets this line; the offline copy refuses the file when it names another release) */
 /* Overload — automatic safety copies.
  * The whole saved data is copied into IndexedDB, which is separate from (and much larger than) the space the app
  * saves into: one copy a day (taken at start, and again after a workout is finished) for the last 7 days, plus the
@@ -145,7 +145,7 @@
   }
 
   window.__overloadBackup = {
-    release: '3.0',   // the release this file belongs to (bump.sh sets it): overload.js uses no copies module of another release
+    release: '3.1',   // the release this file belongs to (bump.sh sets it): overload.js uses no copies module of another release
     take, list, get, KEEP_DAYS, KEEP_REMOVALS
   };
 })();

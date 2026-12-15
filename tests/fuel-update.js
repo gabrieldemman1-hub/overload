@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Fuel 3.0: how the page takes an update of its offline worker (the code in fuel/fuel.js, not the worker).
+/* Fuel: how the page takes an update of its offline worker (the code in fuel/fuel.js, not the worker).
  *
  *   node tests/fuel-update.js [--port=8426]
  *

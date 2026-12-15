@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-/* Overload 3.0 (the training app without Food) started on data saved by v2.8.
+/* Overload as the tree has it (the training app without Food, since 3.0) started on data saved by v2.8.
  *
  *   node tests/train-upgrade.js [--port=8402] [--only=v28-state]
  *
+ * The release is the tree's own (VERSION in overload.js, read by T.release()), whatever number it is at.
  * For each of the three v2.8 fixtures, with the clock at the fixture's own "now":
  *   - the app starts, has no Food tab and no food.js, and the connector (WHOOP, reminders) is still plugged in;
+ *     every script it loads is at ?v= of the tree's release, and Settings names that release;
  *   - the stored text after the start is byte for byte the fixture; food and diary are, and deleted.food is
  *     what the 90-day rule leaves;
  *   - the copy "Before the split into two apps" is in IndexedDB and holds exactly the fixture text; the note
@@ -27,6 +29,8 @@ const PORT = Number(args.port) || 8402;
 const FIXTURES = ['v28-state', 'v28-state-active', 'v28-state-small'].filter((n) => !args.only || args.only === n);
 const run = T.runner('train-upgrade');
 const { need, same } = run;
+const REL = T.release().version;   // the tree's release, e.g. '3.1'
+const AT_REL = new RegExp('[?&]v=' + REL.replace('.', '\\.') + '$');
 
 const reload = async (page) => { await page.reload({ waitUntil: 'load' }); await page.waitForFunction(() => !!window.__overload, null, { timeout: 15000 }); };
 const ticks = (st) => { const w = st.workouts.find((x) => x.id === st.active); return w ? JSON.stringify(w.entries.map((e) => e.sets.map((s) => !!s.done))) : null; };
@@ -51,8 +55,9 @@ async function fixture(browser, server, name) {
     need(got.food === 'undefined', 'window.__overloadFood exists');
     need(got.conn === 'object', 'window.__overloadConn is missing');
     need(!got.scripts.some((s) => /food\.js/.test(s)), 'the page still loads food.js');
-    need(got.scripts.every((s) => /[?&]v=3\.0$/.test(s)), 'a script is not at ?v=3.0: ' + got.scripts.join(', '));
-    return got.scripts.length + ' scripts, all ?v=3.0';
+    need(got.scripts.length >= 5, 'the page loads ' + got.scripts.length + ' scripts: ' + got.scripts.join(', '));
+    need(got.scripts.every((s) => AT_REL.test(s)), 'a script is not at ?v=' + REL + ' (the tree\'s release): ' + got.scripts.join(', '));
+    return got.scripts.length + ' scripts, all ?v=' + REL;
   });
 
   await step('the stored text after the start is the fixture, byte for byte', async () => {
@@ -186,9 +191,9 @@ async function fixture(browser, server, name) {
     await T.closeSheet(page);
   });
 
-  await step('settings: v3.0, no food targets, the Food card, WHOOP and reminders, the split copy listed', async () => {
+  await step('settings: v' + REL + ' (the tree\'s release), no food targets, the Food card, WHOOP and reminders, the split copy listed', async () => {
     await lib.openTab(page, 'settings');
-    need((await T.text(page, '#app p.version')) === 'Overload · v3.0', 'the version line reads ' + (await T.text(page, '#app p.version')));
+    need((await T.text(page, '#app p.version')) === 'Overload · v' + REL, 'the version line reads ' + (await T.text(page, '#app p.version')) + ', expected Overload · v' + REL);
     need(await T.count(page, '[data-field="food-target"]') === 0, 'the food targets are still in Settings');
     need(/^Food has moved to Fuel/.test(await T.text(page, '#handover .card')), 'no Food card in Settings');
     need(/WHOOP/.test(await T.text(page, '#conn-cards')) && /Reminders/.test(await T.text(page, '#conn-cards')), 'the WHOOP and Reminders cards are missing');
@@ -213,7 +218,7 @@ async function fixture(browser, server, name) {
 
   await step('a second start does not take the split copy again', async () => {
     await lib.openTab(page, 'settings');
-    await page.click('[data-action="set-rir"][data-v="0"]');   // something saved by 3.0, so the stored text is no longer the fixture
+    await page.click('[data-action="set-rir"][data-v="0"]');   // something saved by the new app, so the stored text is no longer the fixture
     const before = await lib.readStorageText(page, lib.STATE_KEY);
     need(before !== fx.text && JSON.parse(before).settings.trackRir === false, 'the setting was not saved');
     await reload(page);
@@ -283,7 +288,7 @@ async function freshInstall(browser, server) {
 }
 
 // The phone's copy store (IndexedDB) does not answer during the first start: nothing is noted, and the next
-// start keeps the copy (of the data as it is by then; 3.0 has not changed food in between).
+// start keeps the copy (of the data as it is by then; the new app has not changed food in between).
 async function copyStoreDown(browser, server) {
   const fx = lib.loadFixture('v28-state-small'), name = 'copy store down at the first start';
   const phone = await lib.newPhone(browser, { timezoneId: fx.meta.tz, now: fx.meta.now });

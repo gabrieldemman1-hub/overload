@@ -6,6 +6,7 @@
  *   const payload = F.payloadFrom(fx.state, Date.now()); // the hand-over payload of SPEC section 5, built from v2.8 data
  *   const text = F.foodText(payload, true);              // the clipboard text: gzip (true) or plain (false)
  *   const day = await F.readDay(page);                   // the food day on screen, read as make-v28.js read v2.8's
+ *   await F.gotoTomorrow(page);                          // Today's tab on tomorrow, by the Next day arrow
  *
  * Nothing here uses the training app's code: the "old phone" is a v2.8 fixture, and what it would hand over
  * is built here from the spec.
@@ -120,6 +121,22 @@ async function gotoDay(page, ago) {
   await page.click('[data-action="food-day"][data-d="0"]');
   for (let i = 0; i < ago; i++) await page.click('[data-action="food-day"][data-d="-1"]');
 }
+/** Shows Today's tab on tomorrow by the diary's own Next day arrow (it goes one day ahead of today, no further).
+ *  Fails at once, without waiting, when that arrow is disabled on today (Fuel 3.0 stopped at today). */
+async function gotoTomorrow(page) {
+  await lib.openTab(page, 'food');
+  // food.js ignores taps for a moment after an add or a removal: a tap that did nothing is repeated (as openTab does).
+  const tap = async (sel, label) => {
+    for (let i = 0; i < 4; i++) {
+      await page.click(sel);
+      try { await page.waitForFunction((l) => { const e = document.querySelector('.f-daylabel'); return !!e && e.textContent.trim() === l; }, label, { timeout: i < 3 ? 700 : 3000 }); return; } catch (e) { if (i === 3) throw e; }
+    }
+  };
+  await tap('[data-action="food-day"][data-d="0"]', 'Today');
+  const next = '[data-action="food-day"][data-d="1"]';
+  if (await page.evaluate((s) => { const b = document.querySelector(s); return !b || b.disabled; }, next)) throw new Error('the Next day arrow is disabled on today: there is no way to tomorrow');
+  await tap(next, 'Tomorrow');
+}
 /** Opens the Add sheet of a meal on the day on screen and reads its groups, as make-v28.js did; leaves it open. */
 async function openAddSheet(page, meal) {
   await page.click('[data-action="food-add"][data-meal="' + meal + '"]');
@@ -215,5 +232,5 @@ function diaryCounts(diary, foods) {
 
 module.exports = {
   PAGE, KEY, args, runner, diff, problems, assertClean, open, reload, text, count, screen, sheetOpen, closeSheet, toast, stored, storedText, live,
-  typeInto, afterAdd, readDay, gotoDay, openAddSheet, quickAdd, copy, copies, hide, show, latestWeighIn, payloadFrom, foodText, fuelStateFrom, tempDir, chooseFile, diaryCounts
+  typeInto, afterAdd, readDay, gotoDay, gotoTomorrow, openAddSheet, quickAdd, copy, copies, hide, show, latestWeighIn, payloadFrom, foodText, fuelStateFrom, tempDir, chooseFile, diaryCounts
 };

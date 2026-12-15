@@ -665,7 +665,8 @@ bar). Every state and its markup: 10.11.
 ### 8.3 Fuel
 
 **Day switcher.** `.f-daynav`: `icon-btn` previous, `.f-daylabel`, `icon-btn` next (unchanged, icons instead of
-glyphs).
+glyphs). Since 3.1 it goes one day ahead: on tomorrow the label reads "Tomorrow" in the same type as "Today", and
+next is disabled (`.icon-btn:disabled`, `--ink-4`), as it was on today before. No new style.
 
 **Summary** (`.card.f-sum`, a dark object in both themes): v2.8's read-out kept in the page but hidden from view
 (`.f-kcal.sr`, for assistive tech and the tests), then the gauge, its foot line, the three macros. Markup in

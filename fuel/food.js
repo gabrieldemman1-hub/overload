@@ -1,4 +1,4 @@
-/* release 3.0 (bump.sh sets this line; the offline copy refuses the file when it names another release) */
+/* release 3.1 (bump.sh sets this line; the offline copy refuses the file when it names another release) */
 /* Fuel's food log: calories, protein, carbs and fat. (It was Overload's Food tab until 3.0.)
  *
  * Loaded after fuel.js and built on the helpers it exposes (window.__overload.lib: the names are the
@@ -36,7 +36,7 @@
   const OFF = 'https://world.openfoodfacts.org';
   const OFF_FIELDS = 'code,product_name,product_name_en,generic_name,brands,serving_size,serving_quantity,serving_quantity_unit,nutriments';
 
-  const fu = { day: null, dayFrom: null, seen: Date.now(), hid: 0, hidDay: null, away: false, drawn: null, sheetDay: null, trip: [], quiet: 0, tap: null, guard: null, meal: 0, search: '', off: null, offQuery: '', offBusy: false, offError: '', fx: null, from: null };
+  const fu = { day: null, dayFrom: null, seen: Date.now(), hid: 0, hidDay: null, away: false, drawn: null, drawnOn: null, sheetDay: null, menuOn: null, trip: [], quiet: 0, tap: null, guard: null, meal: 0, search: '', off: null, offQuery: '', offBusy: false, offError: '', fx: null, from: null };
 
   // ---------------------------------------------------------------------------
   // Numbers
@@ -57,14 +57,20 @@
   function screenDay() { return O.screen === 'food' && fu.drawn ? fu.drawn : dayKey(); }
   function sheetDay() { return fu.sheetDay || screenDay(); }
   function sheetOpen() { const el = $('#sheet'); return !!(el && !el.hidden); }
-  // A past day gives way to today once the date has changed since it was picked, or (away) after more
-  // than 30 minutes away from the Food tab. Never under an open sheet: it would move what it adds.
+  // A past day, or tomorrow (the screen goes one day ahead, no further), gives way to today once the date has
+  // changed since it was picked, or (away) after more than 30 minutes away from the Food tab. Never under an
+  // open sheet: it would move what it adds. At midnight tomorrow simply is today.
   const AWAY_MS = 30 * 60 * 1000;
   function dayNow(away) {
     if (!fu.day || sheetOpen()) return dayKey();
     return fu.dayFrom !== todayKey() || (away && Date.now() - fu.seen > AWAY_MS) ? todayKey() : fu.day;
   }
-  function dayName(day) { const t = todayKey(); return day === t ? '' : day === addDays(t, -1) ? 'Yesterday' : fmtDate(day); }
+  // The screen must be drawn again: the day it shows is no longer the right one, or the date changed since it was
+  // drawn (tomorrow on screen at midnight is still the right day, but its label must say Today now).
+  function stale(away) { return fu.drawn !== dayNow(away) || fu.drawnOn !== todayKey(); }
+  function dayName(day) { const t = todayKey(); return day === t ? '' : day === addDays(t, -1) ? 'Yesterday' : day === addDays(t, 1) ? 'Tomorrow' : fmtDate(day); }
+  // The same inside a sentence: "today", "yesterday", "tomorrow" or the date.
+  function dayWord(day) { const n = dayName(day); return !n ? 'today' : n === 'Yesterday' || n === 'Tomorrow' ? n.toLowerCase() : n; }
   // The same for a sheet's title (" · Wed, Nov 18"): the day stays in one piece when the title takes two lines.
   function dayTag(day) { const n = dayName(day); return n ? ' · <span class="nowrap">' + esc(n) + '</span>' : ''; }
   function entriesFor(day) { return S().diary[day] || []; }
@@ -349,12 +355,12 @@
   function render() {
     const now = dayNow(true); fu.day = now === todayKey() ? null : now;
     const st = S(), day = dayKey(), today = todayKey();
-    fu.drawn = day; fu.seen = Date.now();
+    fu.drawn = day; fu.drawnOn = today; fu.seen = Date.now();
     const list = entriesFor(day), tot = sum(list), t = st.food.targets;
-    const label = day === today ? 'Today' : day === addDays(today, -1) ? 'Yesterday' : fmtDate(day);
+    const label = day === today ? 'Today' : dayName(day);
     const nav = '<div class="f-daynav"><button class="icon-btn" data-action="food-day" data-d="-1" aria-label="Previous day">' + icon('chevron-left') + '</button>'
       + '<button class="f-daylabel" data-action="food-day" data-d="0">' + esc(label) + '</button>'
-      + '<button class="icon-btn" data-action="food-day" data-d="1" aria-label="Next day" ' + (day >= today ? 'disabled' : '') + '>' + icon('chevron-right') + '</button></div>';
+      + '<button class="icon-btn" data-action="food-day" data-d="1" aria-label="Next day" ' + (day >= addDays(today, 1) ? 'disabled' : '') + '>' + icon('chevron-right') + '</button></div>';
 
     const has = t.kcal > 0, left = t.kcal - tot.kcal, over = has && left < 0;
     const far = has && tot.kcal > t.kcal * 1.05;                      // the 5% rule of bar(): the one that colours
@@ -389,11 +395,11 @@
         + '<button class="icon-btn f-more" data-action="food-meal-menu" data-meal="' + mi + '" aria-label="' + m + ' options">' + icon('more') + '</button></div></div>'
         + rows + '<button class="btn subtle small block mt8" data-action="food-add" data-meal="' + mi + '">' + icon('plus') + 'Add food</button></div>';
     }).join('');
-    // An empty day offers the day before in one tap.
+    // An empty day offers the day before in one tap ("Copy yesterday", on tomorrow "Copy today").
     let copy = '';
     if (!list.length) {
       const prev = entriesFor(addDays(day, -1));
-      if (prev.length) copy = '<button class="btn ghost block f-copyday" data-action="food-copy-day">Copy ' + (day === today ? 'yesterday' : esc(fmtDate(addDays(day, -1)))) + ' · <span class="nowrap">' + countText(prev) + '</span></button>';
+      if (prev.length) copy = '<button class="btn ghost block f-copyday" data-action="food-copy-day">Copy ' + esc(dayWord(addDays(day, -1))) + ' · <span class="nowrap">' + countText(prev) + '</span></button>';
     }
     const tip = list.length ? '<p class="tiny muted center mt16">Hold a food, then drag it to another meal.</p>' : '';
     return '<div class="screen-title"><h1>Food</h1></div>' + nav + summary + copy + meals + tip;
@@ -505,8 +511,8 @@
   // only that one click is swallowed. A long press must not open a menu.
   document.addEventListener('click', (e) => {
     if (O.screen === 'food') fu.seen = Date.now();
-    const g = fu.guard, again = g && Date.now() < g.until && Math.abs(e.clientX - g.x) < 30 && Math.abs(e.clientY - g.y) < 30;
-    if (dnd.suppressClick || Date.now() < fu.quiet || again) { dnd.suppressClick = false; e.stopPropagation(); e.preventDefault(); return; }
+    const g = fu.guard, again = g && Date.now() < g.until && g.until - Date.now() <= 1000 && Math.abs(e.clientX - g.x) < 30 && Math.abs(e.clientY - g.y) < 30;
+    if (dnd.suppressClick || (Date.now() < fu.quiet && fu.quiet - Date.now() <= 350) || again) { dnd.suppressClick = false; e.stopPropagation(); e.preventDefault(); return; }
     fu.guard = null; fu.tap = { x: e.clientX, y: e.clientY, t: Date.now() };
   }, true);
   document.addEventListener('contextmenu', (e) => { if (e.target.closest && e.target.closest('.f-meal .f-row[data-id]')) e.preventDefault(); });
@@ -553,7 +559,7 @@
   function addedLine() {
     if (!fu.trip.length) return '<div class="f-added none"><div class="grow small muted">Foods you add show here.</div></div>';
     const dn = dayName(sheetDay());
-    return '<div class="f-added"><div class="grow small"><b>Added' + (dn ? ' to ' + esc(dn === 'Yesterday' ? 'yesterday' : dn) : '') + ':</b> '
+    return '<div class="f-added"><div class="grow small"><b>Added' + (dn ? ' to ' + esc(dayWord(sheetDay())) : '') + ':</b> '
       + fu.trip.slice().reverse().map((x) => esc(x.name) + (x.meal !== fu.meal ? ' (' + MEALS[x.meal] + ')' : '')).join(' · ') + '</div>'
       + '<button class="btn small" data-action="sheet-close">Done</button></div>';
   }
@@ -762,14 +768,18 @@
     const day = sheetDay(), today = todayKey(), prevDay = addDays(day, -1);
     const items = entriesFor(day).filter((e) => e.meal === mi);
     const prev = entriesFor(prevDay).filter((e) => e.meal === mi);
-    const prevName = day === today ? 'yesterday’s' : esc(fmtDate(prevDay)) + '’s';
-    const btn = (action, label, sub, cls) => '<button class="f-row" data-action="' + action + '" data-meal="' + mi + '"><div class="grow"><div class="title' + (cls ? ' ' + cls : '') + '">' + label + '</div>' + (sub ? '<div class="sub">' + sub + '</div>' : '') + '</div></button>';
+    const prevName = esc(dayWord(prevDay)) + '’s';   // yesterday’s, on tomorrow today’s, else the date’s
+    // to: the day a "Copy to" row names, fixed when the menu is drawn. menuOn: the date it was drawn on; after
+    // midnight or a night away retitle() draws it again, so its words and days are always those of now.
+    const btn = (action, label, sub, cls, to) => '<button class="f-row" data-action="' + action + '" data-meal="' + mi + '"' + (to ? ' data-to="' + to + '"' : '') + '><div class="grow"><div class="title' + (cls ? ' ' + cls : '') + '">' + label + '</div>' + (sub ? '<div class="sub">' + sub + '</div>' : '') + '</div></button>';
     let html = '';
     if (prev.length) html += btn('food-copy-meal', 'Copy ' + prevName + ' ' + MEALS[mi], countText(prev));
     if (items.length) html += btn('food-save-meal', 'Save as a meal', 'Log these ' + items.length + ' again in one tap');
-    if (items.length && day !== today) html += btn('food-copy-today', 'Copy to today', countText(items));
+    if (items.length && day !== today) html += btn('food-copy-today', 'Copy to today', countText(items), '', today);
+    if (items.length && day === today) html += btn('food-copy-tomorrow', 'Copy to tomorrow', countText(items), '', addDays(today, 1));
     if (items.length) html += btn('food-clear-meal', 'Clear ' + MEALS[mi], '', 'f-danger');
-    openSheet(sheetHeader(MEALS[mi]) + (html ? '<div class="f-menu">' + html + '</div>' : '<p class="small muted center mt16 mb8">Nothing to copy, save or clear here yet.</p>'));
+    fu.menuOn = today;
+    openSheet(sheetHeader(MEALS[mi] + dayTag(day)) + (html ? '<div class="f-menu" data-menu="' + mi + '">' + html + '</div>' : '<p class="small muted center mt16 mb8" data-menu="' + mi + '">Nothing to copy, save or clear here yet.</p>'), 'meal-menu:' + mi);
   }
   function saveMealAs(mi) {
     const items = entriesFor(sheetDay()).filter((e) => e.meal === mi); if (!items.length) return;
@@ -1054,9 +1064,11 @@
   function click(a, d, btn) {
     switch (a) {
       case 'food-day': {
-        const today = todayKey();
-        const next = d.d === '0' ? today : addDays(screenDay(), +d.d);
-        fu.day = next >= today ? null : next; fu.dayFrom = today;
+        // Back to any day, ahead to tomorrow and no further.
+        const today = todayKey(), last = addDays(today, 1);
+        let next = d.d === '0' ? today : addDays(screenDay(), +d.d);
+        if (next > last) next = last;
+        fu.day = next === today ? null : next; fu.dayFrom = today;
         O.render(); break;
       }
       case 'food-add': fu.search = ''; fu.off = null; fu.offError = ''; fu.sheetDay = screenDay(); fu.trip = []; sheetAdd(+d.meal); break;
@@ -1109,9 +1121,11 @@
         const mi = +d.meal, n = addCopies(sheetDay(), entriesFor(addDays(sheetDay(), -1)).filter((e) => e.meal === mi), mi);
         closeSheet(); O.render(); toast(copyText(n)); break;
       }
-      case 'food-copy-today': {
-        const mi = +d.meal, n = addCopies(todayKey(), entriesFor(sheetDay()).filter((e) => e.meal === mi), mi);
-        closeSheet(); O.render(); toast(copyText(n, 'today')); break;
+      case 'food-copy-today': case 'food-copy-tomorrow': {
+        // "Copy to today" (on another day) and "Copy to tomorrow" (on today): to the day the row named.
+        const mi = +d.meal, to = /^\d{4}-\d{2}-\d{2}$/.test(d.to || '') ? d.to : addDays(todayKey(), a === 'food-copy-tomorrow' ? 1 : 0);
+        const n = addCopies(to, entriesFor(sheetDay()).filter((e) => e.meal === mi), mi);
+        closeSheet(); O.render(); toast(copyText(n, dayWord(to))); break;
       }
       case 'food-copy-day': {
         const n = addCopies(screenDay(), entriesFor(addDays(screenDay(), -1)));
@@ -1190,8 +1204,12 @@
     else if (form.id === 'food-form') submitFoodForm(form);
   }
 
-  // The open Add sheet names its day; after midnight or a night away that name changes.
+  // The open Add sheet names its day; after midnight or a night away that name changes ("· Tomorrow" goes,
+  // "· Yesterday" comes). An open meal menu is drawn again for the new date: "Copy to tomorrow" drawn on Saturday
+  // must not copy to what is by then today.
   function retitle() {
+    const menu = $('#sheet [data-menu]');
+    if (menu) { if (fu.menuOn !== todayKey()) sheetMealMenu(+menu.dataset.menu); return; }
     const h2 = $('#sheet .sheet-title h2'), x = fu.fx;
     if (!h2 || fu.from !== 'add') return;
     const t = $('#food-results') ? ['Add to ' + MEALS[fu.meal], sheetDay()] : x && !x.entryId && ($('#food-preview') || $('#food-quick-form')) ? [x.food ? 'Add food' : 'Quick add', x.day] : null;
@@ -1200,6 +1218,7 @@
     const a = $('#food-added'); if (a) a.innerHTML = addedLine();
   }
   // Back on a new day after more than 30 minutes away, an Add sheet that was for today adds to the new day.
+  // One for tomorrow put away the evening before keeps its day (see visibilitychange).
   function moveTrip(day) {
     const old = fu.sheetDay; fu.sheetDay = day; fu.trip = [];
     if (fu.fx && !fu.fx.entryId && fu.fx.day === old) fu.fx.day = day;
@@ -1211,26 +1230,27 @@
     if (fu.trip.length) guardSpot();  // a double tap on Done must not open what is under it
     stopCamera(); fu.form = null; fu.sheetDay = null; fu.trip = []; fu.from = null;
     if (fu.away) { fu.away = false; fu.seen = 0; }  // away over 30 minutes while it was open: as if just back
-    if (O.screen === 'food' && fu.drawn !== dayNow(true)) O.render();  // the date changed while it was open
+    if (O.screen === 'food' && stale(true)) O.render();  // the date changed while it was open
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { stopCamera(); fu.hid = Date.now(); fu.hidDay = todayKey(); if (O.screen === 'food') fu.seen = Date.now(); return; }
     if (sheetOpen()) {
-      // A sheet left open: one for today follows the new day (a back-fill keeps its day), and its title says
-      // which day it adds to. The 30-minute rule for the Food tab waits until the sheet closes.
+      // A sheet left open: one for today when it was put away follows the new day (a back-fill keeps its day, and
+      // so does one for tomorrow put away the evening before), and its title says which day it adds to. The
+      // 30-minute rule for the Food tab waits until the sheet closes.
       if (fu.hid && Date.now() - fu.hid > AWAY_MS) {
         fu.away = true;
         if (fu.from === 'add' && fu.sheetDay === fu.hidDay && fu.hidDay !== todayKey()) moveTrip(todayKey());
       }
       retitle(); return;
     }
-    if (O.screen === 'food' && fu.drawn !== dayNow(true)) O.render();
+    if (O.screen === 'food' && stale(true)) O.render();
   });
-  // Food on screen as midnight passes: show the new day (not under a sheet or a drag); an open Add sheet
-  // keeps its day and says so.
+  // Food on screen as midnight passes: show the new day (not under a sheet or a drag; tomorrow on screen becomes
+  // Today); an open Add sheet keeps its day and says so.
   setInterval(() => {
     if (sheetOpen()) { retitle(); return; }
-    if (O.screen === 'food' && !document.hidden && !dnd.drag && !dnd.press && fu.drawn !== dayNow(false)) O.render();
+    if (O.screen === 'food' && !document.hidden && !dnd.drag && !dnd.press && stale(false)) O.render();
   }, 60000);
 
   window.__overloadFood = {

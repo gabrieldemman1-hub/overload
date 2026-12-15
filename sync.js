@@ -567,13 +567,14 @@ function listen() {
       const id = ch.doc.id;
       if (ch.type === 'removed') {
         if (known.workouts[id] === undefined) return;
+        const i = list.findIndex((w) => w.id === id), was = known.workouts[id];
         delete known.workouts[id];
         // The workout in progress here, deleted by another phone's Reset, Import or Restore: it stays, with its sets,
         // and the next push sends it again. (Discarded there, its deletion record comes with that phone's core and
-        // ends it here: mergeCore.)
-        if (own && id === own.id) { noted = true; send = true; return; }
+        // ends it here: mergeCore.) So does one changed here and not sent yet (finished or edited in the second before
+        // the push), as at the first snapshot below: a workout finished just then was lost with its sets.
+        if ((own && id === own.id) || (i >= 0 && hash(JSON.stringify(list[i])) !== was)) { noted = true; send = true; return; }
         dropUnsent(id);
-        const i = list.findIndex((w) => w.id === id);
         if (i >= 0) list.splice(i, 1);
         changed = true;
       } else {
@@ -743,7 +744,7 @@ async function link() {
 // Public API used by overload.js
 // ---------------------------------------------------------------------------
 window.__overloadSync = {
-  release: '3.0',   // the release this file belongs to (bump.sh sets it): overload.js removes the old food log only beside its own release's sync module
+  release: '3.1',   // the release this file belongs to (bump.sh sets it): overload.js removes the old food log only beside its own release's sync module
   get user() { return user ? { email: user.email, uid: user.uid } : null; },
   // Has this phone read the account it is signed in to? False from a sign-in until the first link's read from the
   // server has worked (no note of this account yet: it is pending, or failed and is retried). overload.js lets no

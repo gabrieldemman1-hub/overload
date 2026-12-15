@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Fuel 3.0: what Fuel tells him about bringing the food log in and about cloud sync, against what it does
+/* Fuel: what Fuel tells him about bringing the food log in and about cloud sync, against what it does
  * (review findings look#4, look#11 and look#1, and the Welcome lede from the look reviewer's notes).
  *
  *   node tests/fuel-words.js [--port=8434]

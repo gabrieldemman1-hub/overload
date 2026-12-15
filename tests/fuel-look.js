@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Fuel 3.0: Today's three macro cells (protein, carbs, fat) under the gauge, at 320, 390 and 430 px wide; and the
+/* Fuel: Today's three macro cells (protein, carbs, fat) under the gauge, at 320, 390 and 430 px wide; and the
  * look and accessibility of the frame Fuel shares with Overload (review round 3, findings look#3, look#6 to look#9).
  *
  *   node tests/fuel-look.js [--port=8429]
@@ -28,6 +28,10 @@
  *     the amount sheet and a saved meal; a 60-character search; a 60-digit barcode (Scan, Edit food); a 60-character
  *     email in Settings (also at 390 px and beside every status) and on Welcome. Each stays inside its card, nothing
  *     is cut, the page does not scroll sideways (look#13).
+ * 3.1, tomorrow on Today:
+ *   - the day switcher on tomorrow, at 375 and 390 px, dark and light: "Tomorrow" on one line, centred between the
+ *     arrows, in the type and colour of "Today"; the Next day arrow disabled, in the disabled ink (--ink-4), the
+ *     Previous day arrow as on today; the switcher as tall as on today, and nothing runs off the page.
  * Prints one PASS/FAIL line per check and exits 1 if anything failed.
  */
 'use strict';
@@ -90,10 +94,11 @@ function syncMessages(file) {
   return [...new Set(['Synced', 'Synced 12:59 PM', 'Syncing…', 'Offline, will sync later', 'Connected'].concat(friendly, friendly.map((m) => m + retry), [raw, raw + retry]))];
 }
 const statusOf = (m) => (/^Synced/.test(m) ? 'synced' : /^Syncing/.test(m) ? 'syncing' : /^Offline/.test(m) ? 'offline' : m === 'Connected' ? 'synced' : 'error');
-const fakeSync = (page, email) => page.evaluate((em) => {
-  window.__overloadSync = { user: em ? { email: em, uid: 'u1' } : null, release: '3.0', signIn() { return Promise.reject(new Error('x')); }, createAccount() {}, resetPassword() {}, signOut() {}, pushNow() {} };
+// A stand-in for fuel/sync.js (it cannot load in tests), of the tree's release (VERSION in fuel/fuel.js).
+const fakeSync = (page, email) => page.evaluate(([em, rel]) => {
+  window.__overloadSync = { user: em ? { email: em, uid: 'u1' } : null, release: rel, signIn() { return Promise.reject(new Error('x')); }, createAccount() {}, resetPassword() {}, signOut() {}, pushNow() {} };
   window.__overload.syncChanged();
-}, email);
+}, [email, lib.treeRelease(lib.REPO, 'fuel')]);
 const pillFacts = (page) => page.evaluate(() => {
   const p = document.querySelector('#cloud-status'), card = p.closest('.card, .sheet-panel'), b = p.getBoundingClientRect(), c = card.getBoundingClientRect(), cs = getComputedStyle(card);
   const row = p.closest('.toggle-row').firstElementChild.getBoundingClientRect();
@@ -582,6 +587,51 @@ async function frameLong(browser, server) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The day switcher on tomorrow (3.1)
+// ---------------------------------------------------------------------------
+const navFacts = (page) => page.evaluate(() => {
+  const nav = document.querySelector('.f-daynav'), label = nav.querySelector('.f-daylabel'), [prev, , next] = nav.children;
+  const r = (el) => el.getBoundingClientRect(), cs = getComputedStyle(label), range = document.createRange();
+  range.selectNodeContents(label);
+  const probe = document.createElement('span'); probe.style.color = 'var(--ink-4)'; document.body.appendChild(probe);
+  const ink4 = getComputedStyle(probe).color; probe.remove();
+  const text = range.getBoundingClientRect();
+  return { text: label.textContent, lines: [...range.getClientRects()].filter((x) => x.width > 0).map((x) => Math.round(x.top)).filter((v, i, a) => a.indexOf(v) === i).length,
+    font: cs.fontSize + ' ' + cs.fontWeight + ' ' + cs.fontFamily.split(',')[0], color: cs.color, height: Math.round(r(nav).height),
+    centre: Math.round(((text.left + text.right) / 2 - (r(prev).right + r(next).left) / 2) * 10) / 10,
+    prev: { disabled: prev.disabled, color: getComputedStyle(prev).color, w: Math.round(r(prev).width), h: Math.round(r(prev).height) },
+    next: { disabled: next.disabled, color: getComputedStyle(next).color, w: Math.round(r(next).width), h: Math.round(r(next).height) },
+    ink4, over: document.documentElement.scrollWidth - innerWidth };
+});
+async function frameTomorrow(browser, server) {
+  const name = 'tomorrow on Today (3.1)';
+  for (const theme of ['dark', 'light']) {
+    const { phone, page } = await fuelPhone(browser, server, { theme });
+    for (const width of [375, 390]) {
+      await run.step(name, width + ' px, ' + theme + ': "Tomorrow" on one line, centred, in the type and colour of "Today"; › disabled in --ink-4; ‹ as on today' + (width === 390 ? '; no error' : ''), async () => {
+        await page.setViewportSize({ width, height: 844 }); await lib.sleep(60);
+        await lib.openTab(page, 'food');
+        await page.click('[data-action="food-day"][data-d="0"]');
+        const today = await navFacts(page);
+        await F.gotoTomorrow(page);
+        const t = await navFacts(page);
+        need(t.text === 'Tomorrow' && t.lines === 1, 'the label reads "' + t.text + '" on ' + t.lines + ' lines');
+        need(Math.abs(t.centre) <= 1, 'the label is ' + t.centre + ' px off the middle between the arrows');
+        same([t.font, t.color, t.height], [today.font, today.color, today.height], 'the label (type, colour) and the switcher\'s height against Today');
+        need(t.next.disabled && t.next.color === t.ink4 && !today.next.disabled && today.next.color !== t.ink4, '›: today ' + JSON.stringify(today.next) + ', tomorrow ' + JSON.stringify(t.next) + ', --ink-4 ' + t.ink4);
+        same(t.prev, today.prev, '‹ against Today');
+        need(t.next.w >= 44 && t.next.h >= 44 && t.prev.w >= 44 && t.prev.h >= 44, 'an arrow is smaller than 44 px: ' + JSON.stringify([t.prev, t.next]));
+        need(t.over <= 0, 'the page scrolls sideways by ' + t.over + ' px');
+        await page.click('[data-action="food-day"][data-d="0"]');
+        if (width === 390) F.assertClean(phone, name + ', ' + theme);   // no page error, no console error
+        return t.font + ', ' + t.color + '; › ' + t.next.color + '; switcher ' + t.height + ' px';
+      });
+    }
+    await phone.close();
+  }
+}
+
 (async () => {
   const server = await lib.startServer(lib.REPO, PORT);
   const browser = await lib.launch();
@@ -619,6 +669,7 @@ async function frameLong(browser, server) {
     await frameFocus(browser, server);
     await frameSheetEdges(browser, server);
     await frameLong(browser, server);
+    await frameTomorrow(browser, server);
   } catch (e) {
     run.say(false, 'fuel-look', 'the run stopped', String((e && e.stack) || e).split('\n').slice(0, 3).join(' '));
   } finally {

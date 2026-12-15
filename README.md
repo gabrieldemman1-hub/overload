@@ -230,8 +230,8 @@ Faster logging:
   the add sheet (and in search); one tap logs every food in it to any meal.
   Rename it, drop a food from it, or delete it from the same sheet.
 - **Copy.** The same menu copies yesterday's version of that meal, copies a past
-  day's meal to today, or clears the meal. An empty day offers to copy the whole
-  day before in one tap.
+  day's meal to today (or today's to tomorrow), or clears the meal. An empty day
+  offers to copy the whole day before in one tap.
 - **Move foods between meals.** Hold a logged food for a moment, then drag it to
   another meal (or to another spot in the same meal); with a mouse, just drag.
   Near the top or bottom of the screen the page scrolls. A quick swipe still
@@ -246,8 +246,10 @@ Each logged entry keeps its own numbers, so editing or deleting a
 food later never changes past days, and opening an entry and saving it with the
 same amount keeps them too.
 
-Today goes back to the current day on a new day or after 30 minutes away. A past
-day, or a sheet still open from yesterday, names that day in its title.
+The › arrow goes one day ahead, to Tomorrow, to log food there in advance; at
+midnight it simply becomes Today. Like a past day, it goes back to the current day
+on a new day or after 30 minutes away. A past day, tomorrow, or a sheet still open
+from yesterday, names that day in its title.
 
 ## Files
 
@@ -348,20 +350,21 @@ node tests/train-bump.js       # bump.sh: which release numbers it takes, what i
 Fuel (`fuel/README.md` says more):
 
 ```bash
-node tests/fuel-shell.js       # first start, a day of use, reload, the saved state's shape
+node tests/fuel-shell.js       # first start, a day of use, reload, the saved state's shape; logging onto tomorrow
 node tests/fuel-import.js      # every way in from Overload, second imports, malformed input
 node tests/fuel-guard.js       # Safari tab, inside Overload, Home Screen app, a computer
-node tests/fuel-backup.js      # export and import, automatic copies, restore, unreadable data, storage full
+node tests/fuel-backup.js      # export and import, automatic copies, restore, unreadable data, storage full; a food on tomorrow
 node tests/fuel-records.js     # a star taken off and a correction deleted in Fuel stay so
 node tests/fuel-words.js       # what Welcome, the import, Backup, Cloud sync and sign-out say, against what happens
-node tests/fuel-trends.js      # Trends left open over midnight follows the date
-node tests/fuel-look.js        # Today's three macro cells at 320, 390 and 430 px; the frame as train-look.js checks it
+node tests/fuel-trends.js      # Trends left open over midnight follows the date; so does Today with tomorrow on screen
+node tests/fuel-look.js        # Today's three macro cells at 320, 390 and 430 px; the frame as train-look.js checks it; the day switcher on tomorrow
 node tests/fuel-host.js        # what the shell gives cloud sync
 node tests/fuel-update.js      # how the page takes a new offline worker
 node tests/fuel-rescue.js      # the start-up rescue in fuel/index.html
 node tests/fuel-sync.js        # cloud sync against a stand-in for Firebase, next to Overload
 node tests/fuel-sw.js          # the offline worker with real service workers, alone and beside Overload's
 node tests/fuel-release.js     # stale server copies, an install cut off, the next releases: what the phone keeps; the line at the top
+node tests/update-from-published.js  # a phone on the published release gets this one: both apps' data and caches; one account, two releases
 ```
 
 And the tools under them:

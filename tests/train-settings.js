@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Overload 3.0, Settings: what the Backup and Cloud sync cards say and count (review round 3).
+/* Overload, Settings: what the Backup and Cloud sync cards say and count (review round 3).
  *
  *   node tests/train-settings.js [--port=8412]
  *

@@ -18,7 +18,7 @@
   // Constants
   // ---------------------------------------------------------------------------
   const APP_NAME = 'Fuel';               // a working name: keep it here (and in the page, the manifest)
-  const VERSION = '3.0';
+  const VERSION = '3.1';
   const STORAGE_KEY = 'fuel.state.v1';
   const SYNC_KEY = 'fuel.sync.v1';       // cloud sync's note of what the cloud holds (sync.js)
   const BACKUP_KEY = 'fuel.backup';      // { since, lastExport, nagOff } (ms), linking (a uid): this phone only, never synced

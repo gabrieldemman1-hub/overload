@@ -19,7 +19,7 @@
   const BACKUP_KEY = 'overload.backup';
   // How much the app can count on saving. The iPhone's real limit is not measured; this is a safe guess.
   const STORE_LIMIT = 2500000;
-  const VERSION = '3.0';
+  const VERSION = '3.1';
   const FUEL = 'Fuel';   // the diet app's name (a working name: it is only used in the hand-over wording)
   const MUSCLES = ['Chest', 'Back', 'Shoulders', 'Biceps', 'Triceps', 'Forearms', 'Quads', 'Hamstrings', 'Glutes', 'Calves', 'Abs'];
   const EQUIPMENT = ['Barbell', 'Dumbbell', 'Machine', 'Cable', 'Bodyweight', 'Other'];

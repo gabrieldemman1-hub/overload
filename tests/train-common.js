@@ -6,6 +6,7 @@
  *   const copy = await T.copy(page, 'before-split');   // an automatic copy from IndexedDB (backup.js), or null
  *   const payload = T.decodeFoodText(clipboardText);   // the hand-over text, both encodings
  *   const dir = T.extractV28();                        // v2.8 from git, in a temporary folder (T.removeDir(dir) after)
+ *   const R = T.release();                             // the tree's release and cache names, read from the tree
  */
 'use strict';
 const fs = require('fs');
@@ -156,6 +157,36 @@ function latestWeighIn(state) {
 }
 
 // ---------------------------------------------------------------------------
+// The tree's release: read from the tree, never assumed (tests run on the release the tree is at)
+// ---------------------------------------------------------------------------
+/**
+ * The release of a tree (default lib.REPO, the tree these tests serve), as the tree itself says it, in one object
+ * (built on lib.treeRelease, lib.treeCaches, lib.cacheNumber and lib.releaseAfter):
+ *   version     VERSION in overload.js, e.g. '3.1' (fuel/fuel.js must say the same: sh bump.sh keeps them together)
+ *   major/minor its two numbers
+ *   plus(n)     the release n steps on under the same first number ('3.2' for plus(1) at 3.1): a later release
+ *   cache       the training worker's cache name (CACHE in sw.js), cacheNo its number
+ *   fuelCache   Fuel's (CACHE in fuel/sw.js), fuelCacheNo its number; null where the tree has no fuel/sw.js
+ * Throws when a mark is missing or the two apps disagree, so a test never runs on a guess.
+ */
+function release(dir) {
+  dir = dir || lib.REPO;
+  const version = lib.treeRelease(dir), m = /^(\d+)\.(\d+)$/.exec(version);
+  if (!m) throw new Error('T.release: the tree ' + dir + ' says release ' + JSON.stringify(version) + ', not a number like 3.1');
+  const fuel = fs.existsSync(path.join(dir, 'fuel', 'fuel.js')) ? lib.treeRelease(dir, 'fuel') : null;
+  if (fuel != null && fuel !== version) throw new Error('T.release: overload.js says ' + version + ', fuel/fuel.js says ' + fuel);
+  const caches = lib.treeCaches(dir);
+  const number = (name, prefix) => {
+    if (name == null) return null;
+    if (!name.startsWith(prefix + '-v') || !(lib.cacheNumber(name) >= 0)) throw new Error('T.release: the cache name ' + JSON.stringify(name) + ' is not like ' + prefix + '-v25');
+    return lib.cacheNumber(name);
+  };
+  if (!caches.overload) throw new Error('T.release: no cache name in sw.js of ' + dir);
+  return { version, major: +m[1], minor: +m[2], plus: (n) => lib.releaseAfter(version, n),
+    cache: caches.overload, cacheNo: number(caches.overload, 'overload'), fuelCache: caches.fuel, fuelCacheNo: number(caches.fuel, 'fuel') };
+}
+
+// ---------------------------------------------------------------------------
 // v2.8 from git, and temporary files
 // ---------------------------------------------------------------------------
 function tempDir(prefix) { return fs.mkdtempSync(path.join(os.tmpdir(), prefix)); }
@@ -190,5 +221,5 @@ function writeFile(dir, name, content) {
 module.exports = {
   V28, TABS, args, runner, text, count, sheetOpen, closeSheet, toast, stored, copy, copies,
   readToday, readActive, readExercises, readHistory, readChart, readFoodDay,
-  decodeFoodText, foodTexts, prunedDeletions, latestWeighIn, cloudTail, tempDir, removeDir, extractV28, writeFile
+  decodeFoodText, foodTexts, prunedDeletions, latestWeighIn, cloudTail, release, tempDir, removeDir, extractV28, writeFile
 };

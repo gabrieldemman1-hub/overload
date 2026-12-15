@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Overload 3.0: Reset, Import and Restore never drop the old food copy, and never take a Fuel file.
+/* Overload: Reset, Import and Restore never drop the old food copy, and never take a Fuel file.
  *
  *   node tests/train-replace.js [--port=8404]
  *
